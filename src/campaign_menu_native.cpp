@@ -260,8 +260,8 @@ void present_save_title(uintptr_t screen,uintptr_t name,const save::CampaignSnap
             break;
         }
     }
+    if (name) swf_set_text(name,title ? title : "");
     if (name && title && *title) {
-        swf_set_text(name,title);
         save::NativeString actual{};
         const bool verified=read(name,0x40,actual) && actual.data && actual.length==static_cast<int32_t>(std::strlen(title)) &&
             !std::memcmp(actual.data,title,static_cast<size_t>(actual.length));
