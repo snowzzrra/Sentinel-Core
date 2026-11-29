@@ -26,6 +26,9 @@ struct ParserObservation {
     bool directory_read=false, prefix_read=false, native_completion=false, exact_resume=false;
 };
 struct CampaignSnapshot {
+    struct Stage { uint32_t id=0, subtype=1; std::string map; };
+    Stage confirmed;
+    uint32_t master_stage_id=0, menu_stage_id=0;
     uint64_t restart_sequence=0;
     uint32_t restart_status=0, restart_stage_id=0;
     std::string restart_map, restart_reason;
@@ -54,7 +57,7 @@ public:
     bool enabled() const;
     bool begin_create(bool clean_native_history, const std::string& slot, int32_t index, bool prospective);
     bool begin_resume(const std::string& mission_destination = {}, uint32_t stage_id=0, uint32_t variant=2);
-    bool prepare_menu_save(const CampaignTransition&);
+    bool prepare_menu_save(const CampaignTransition&, uint32_t stage_id=0);
     void cancel_menu_save();
     bool restoring_mission_checkpoint() const;
     bool final_death(uint32_t stage_id);
@@ -75,7 +78,7 @@ public:
     bool map_begin(std::string map, uint64_t generation, uint64_t event_id=0, uint32_t native_subtype=1, uint32_t stage_id=0);
     bool menu_begin();
     void map_end(const CampaignTransition&);
-    bool checkpoint_ready(const CampaignTransition&);
+    bool checkpoint_ready(const CampaignTransition&, uint32_t room_stage_id=0);
     void refuse(const char* reason,BStage stage=BStage::creation);
     CampaignSnapshot snapshot() const;
     bool backup_continuity(const SdkWriteObservation&, storage::TransportMetadata&) const;
@@ -92,15 +95,22 @@ private:
     bool admit_generation(uint64_t generation,bool mission_launch,bool continuing);
     bool admit_resume_map(const std::string& map,bool continuing,uint32_t stage_id,uint32_t native_subtype);
     bool read_restart();
+    bool read_master_launch(const std::string& committed_hash);
+    bool remember_master_launch(uint32_t stage_id);
+    bool publish_master_launch(const std::string& retiring_hash);
+    bool clear_master_launch();
+    bool menu_source_confirmed() const;
     bool confirm_restart();
     bool persist_restart();
     bool resume_slot_matches();
+    bool admit_resume_target(const std::string& destination,uint32_t stage_id,uint32_t subtype);
     bool resume_source_available() const;
     bool configure_resume(std::string record, storage::Result);
     void observe_receipt(const sc_save_write_snapshot&, uint64_t operation, bool terminal, bool successful);
     enum class MenuSaveSource { none, cold_catalog, persisted_gameplay, active_fortress };
     bool reject(const char*,std::initializer_list<BFact> facts={});
     void persist_checkpoint(const SdkWriteObservation&,engine::Memory&);
+    void capture_write_stage();
     void complete_map();
     bool parse_checkpoint(std::string_view);
     std::string checkpoint_text(const SdkWriteObservation&) const;
@@ -109,6 +119,10 @@ private:
     storage::CampaignOptions options_;
     storage::Descriptor descriptor_;
     storage::CheckpointWrite checkpoint_write_;
+    CampaignSnapshot::Stage write_stage_;
+    uint64_t master_launch_generation_=0, master_source_checkpoint_=0;
+    uint32_t gameplay_checkpoint_stage_=0;
+    bool clear_master_on_commit_=false;
     CampaignSnapshot state_;
     BStage diagnostic_stage_=BStage::creation;
     std::string contract_, directory_, mission_destination_, prior_map_;

@@ -768,6 +768,16 @@ Result Namespace::recovery_record(bool complete, std::string& text) const {
 Result Namespace::restart_record(bool confirmed, std::string& text) const {
     return read_durable_record(metadata().path+(confirmed?L"\\stage.restart.loaded":L"\\stage.restart.pending"),text,2048);
 }
+Result Namespace::master_launch_record(std::string& text) const {
+    return read_durable_record(metadata().path+L"\\master.launch",text,2048);
+}
+Result Namespace::publish_master_launch(std::string_view text) {
+    if (text.empty() || text.size()>2048) return {Outcome::invalid_descriptor};
+    return publish_durable_record(metadata().path+L"\\master.launch",text);
+}
+Result Namespace::clear_master_launch() {
+    return clear_metadata(metadata().path+L"\\master.launch");
+}
 Result Namespace::publish_restart_record(bool confirmed,std::string_view text) {
     if (text.empty() || text.size()>2048) return {Outcome::invalid_descriptor};
     const auto path=metadata().path+(confirmed?L"\\stage.restart.loaded":L"\\stage.restart.pending");

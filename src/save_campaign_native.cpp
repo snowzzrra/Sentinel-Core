@@ -14,6 +14,7 @@
 #include "commands_native.h"
 #include "save_hook_call.h"
 #include "save_native_hooks.h"
+#include <atomic>
 #include <cstring>
 #include <intrin.h>
 
@@ -51,6 +52,8 @@ CampaignDevMenu original_devmenu=nullptr;
 SelectedSlot selected_slot=nullptr; SelectSlot select_slot=nullptr; Menu main_menu=nullptr;
 SetInteger set_integer=nullptr;
 thread_local bool navigation_owned=false;
+std::atomic<bool> continue_waiting{false};
+constexpr uint32_t continue_command=1, choose_mission_command=2;
 using SpawnRead=bool(*)(uintptr_t,uintptr_t,uintptr_t,uint32_t);
 using SpawnSerialize=void(*)(uintptr_t,uintptr_t);
 SpawnRead spawn_read=nullptr;
@@ -179,10 +182,24 @@ static bool read_slot_action(uintptr_t action, uint32_t& kind, uint32_t& count, 
     return read(action, 0, kind) && kind == 1 && read(action, 0x10, count) && count &&
         read(action, 8, arguments) && read(arguments, 0, tag) && tag == 5 && read(arguments, 8, value);
 }
+static uint64_t slot_command(uintptr_t screen,uint32_t command,CampaignAction dispatch) {
+    const uint64_t argument[]={5,command};
+    const uint64_t action[]={1,reinterpret_cast<uintptr_t>(argument),1,0};
+    return dispatch(screen,reinterpret_cast<uintptr_t>(action));
+}
 static uint64_t continue_campaign_action(uintptr_t screen, uintptr_t action) {
     uint32_t game_state=UINT32_MAX; uintptr_t game=0; uint8_t flags=0;
     if (!session().accepts_requests() || !read(root,0x44,game_state) || game_state!=SC_GAME_MAIN_MENU ||
         !read(image+0x45f7370,0,game) || (game && !read(game,0x1968,flags))) return 1;
+    auto& campaign=session().campaign_run;
+    const auto target=campaign_menu::continue_target(campaign.snapshot());
+    if (target.action==campaign_menu::ContinueAction::wait) {
+        continue_waiting.store(true);
+        return 1;
+    }
+    continue_waiting.store(false);
+    if (target.action==campaign_menu::ContinueAction::choose_mission)
+        return slot_command(screen,choose_mission_command,original_action);
     return game?continue_from_files(screen,action,game+0x1968,flags):original_action(screen,action);
 }
 static bool new_campaign_action(uint32_t value, uint32_t screen_state) {
@@ -193,16 +210,19 @@ uint64_t campaign_action(uintptr_t screen,uintptr_t action) {
     uint32_t kind=0,count=0,tag=0,value=0;
     uint32_t screen_state=0;
     read(screen,0x108,screen_state);
-    if (screen_state==2 && read_slot_action(action, kind, count, tag, value) && value==1) {
+    const bool slot_action=read_slot_action(action,kind,count,tag,value);
+    if (slot_action || kind==0xf) continue_waiting.store(false);
+    if (screen_state==2 && slot_action && value==continue_command) {
+        session().campaign_run.cancel_menu_save();
         return continue_campaign_action(screen, action);
     }
     // native state2 back returns to slots; state1 back exits to the parent
-    if (read(action,0,kind) && kind==0xf && screen_state==2 && session().accepts_requests()) {
+    if (kind==0xf && screen_state==2 && session().accepts_requests()) {
         *reinterpret_cast<uint32_t*>(screen+0x108)=1;
         return original_action(screen,action);
     }
     // empty-slot newgame is value3; ordinary fresh-campaign newgame is value0. keep every unrelated native action and vanilla screen path
-    if (!read_slot_action(action, kind, count, tag, value) || !new_campaign_action(value, screen_state)) return original_action(screen,action);
+    if (!slot_action || !new_campaign_action(value, screen_state)) return original_action(screen,action);
     session().btrace.record(BStage::creation,BStatus::entered,"new_game_action_observed",0,
         {{"kind",kind},{"count",count},{"tag",tag},{"value",value},{"accepting",session().accepts_requests()},
          {"navigation_owned",navigation_owned},{"armed",session().campaign_run.snapshot().phase=="armed"}},screen);
@@ -233,6 +253,9 @@ void campaign_pump(uintptr_t screen) {
     }
     campaign_menu::pump_campaign(screen,original_pump);
     campaign_menu::present_campaign_actions(screen,before!=2 || next==1);
+    uint32_t state=0;
+    if (continue_waiting.load() && read(screen,0x108,state) && state==2)
+        slot_command(screen,continue_command,continue_campaign_action);
 }
 void invoke_bootstrap_devmenu(uintptr_t arguments,uintptr_t previous) {
     auto* option=reinterpret_cast<const char**>(arguments+0x10);
@@ -293,7 +316,22 @@ void new_internal(uintptr_t menu,uint32_t difficulty,uint8_t extra_life,uint32_t
     session().btrace.record(BStage::creation,BStatus::succeeded,"native_new_internal_returned",0,
         {{"session_state",session().state()},{"session_fault",session().fault()}},menu);
 }
-void load_game(uintptr_t self,uintptr_t request) {
+campaign_menu::ContinueTarget load_target(uint32_t subtype,bool death_reload,const CampaignSnapshot& snapshot) {
+    using campaign_menu::ContinueAction;
+    const bool explicit_mission=snapshot.menu_stage_id && (subtype==2 || subtype==6);
+    if (death_reload || (explicit_mission && snapshot.restart_pending)) return {ContinueAction::restart,snapshot.restart_stage_id};
+    if (explicit_mission) return {ContinueAction::checkpoint};
+    return campaign_menu::continue_target(snapshot);
+}
+bool select_load_request(campaign_menu::ContinueTarget target,uintptr_t request,std::string& destination,uint32_t& stage_id) {
+    if (target.action==campaign_menu::ContinueAction::restart)
+        return campaign_menu::restart_mission_request(request,destination,&stage_id);
+    if (target.action!=campaign_menu::ContinueAction::master_level)
+        return campaign_menu::mission_request(request,destination,&stage_id);
+    stage_id=target.stage_id;
+    return campaign_menu::master_continue_request(request,stage_id,destination);
+}
+void load_game(uintptr_t self,uintptr_t request,bool death_reload=false) {
     std::string prefix;
     const bool prefix_read=read_campaign_prefix(memory,image,prefix);
     session().btrace.record(BStage::resume,BStatus::entered,"native_load_game_enter",0,
@@ -303,16 +341,22 @@ void load_game(uintptr_t self,uintptr_t request) {
             {{"prefix_read",prefix_read},{"prefix_equal",prefix=="GAME-"}},request);
         session().campaign_run.refuse("base_campaign_required",BStage::resume); return;
     }
-    if (self!=root) session().btrace.record(BStage::resume,BStatus::refused,"native_load_root_mismatch",0,{{"root_equal",false}},request);
+    if (self!=root) { session().campaign_run.refuse("native_load_root_mismatch",BStage::resume); return; }
     std::string destination;
     uint32_t stage_id=0,variant=2;
-    const bool restart=session().campaign_run.snapshot().restart_pending;
-    const auto select=restart?campaign_menu::restart_mission_request:campaign_menu::mission_request;
-    if (!select(request,destination,&stage_id) || !read(request,0x98,variant)) {
-        session().campaign_run.refuse("native_mission_request_not_selected",BStage::resume); return;
+    auto& campaign=session().campaign_run;
+    const auto snapshot=campaign.snapshot();
+    if (!read(request,0x98,variant)) { campaign.refuse("native_mission_request_unreadable",BStage::resume); return; }
+    const auto target=load_target(variant,death_reload,snapshot);
+    if (target.action==campaign_menu::ContinueAction::wait || target.action==campaign_menu::ContinueAction::choose_mission) {
+        continue_waiting.store(true); return;
     }
-    if (session().campaign_run.snapshot().restart_pending && !session().campaign_run.begin_restart()) return;
-    if (self!=root || !session().campaign_run.begin_resume(destination,stage_id,variant)) return;
+    continue_waiting.store(false);
+    if (!select_load_request(target,request,destination,stage_id) || !read(request,0x98,variant)) {
+        campaign.refuse("native_mission_request_not_selected",BStage::resume); return;
+    }
+    if (snapshot.restart_pending && stage_id==snapshot.restart_stage_id && !campaign.begin_restart()) return;
+    if (!campaign.begin_resume(destination,stage_id,variant)) return;
     set_difficulty();
     session().btrace.record(BStage::resume,BStatus::entered,"native_load_game_call",0,{{"root_equal",true}},request);
     original_load(self,request);
@@ -338,7 +382,7 @@ bool restore_mission_spawn(uintptr_t prepared,uintptr_t request) {
     uintptr_t map=0,table=0,serializer=0;
     if (!prepared || !spawn_read || !spawn_serialize || !read(root,0x50,map) ||
         !read(map,0,table) || table!=image+0x2ab30c8 || !read(map,0xae5e0,serializer) || !serializer) return false;
-    const std::string key_text=checkpoint.native_subtype==6?"masterLevel":"missionSelectSpawnInfo_"+checkpoint.map;
+    const std::string key_text="missionSelectSpawnInfo_"+checkpoint.map;
     NativeString key{};
     if (!read(request,0,key.vtable)) return false;
     key.data=const_cast<char*>(key_text.c_str()); key.length=static_cast<int32_t>(key_text.size());
@@ -360,11 +404,7 @@ bool prepare_checkpoint_request(uintptr_t request) {
     if (!assign_request_map(request,checkpoint.map)) {
         session().campaign_run.refuse("native_resume_request_map_failed",BStage::parser); return false;
     }
-    if (checkpoint.native_subtype==6) {
-        if (!campaign_menu::checkpoint_request(request,checkpoint.stage_id)) {
-            session().campaign_run.refuse("native_master_entry_missing",BStage::parser); return false;
-        }
-    } else *reinterpret_cast<uint32_t*>(request+0x98)=2;
+    *reinterpret_cast<uint32_t*>(request+0x98)=2;
     return true;
 }
 bool restore_enemies(uint64_t result,bool metadata_only) {
@@ -598,7 +638,8 @@ void campaign_checkpoint_boundary(CampaignTransition transition) {
     // already checked map::IsRunning and native user/slot readiness. Cutscene
     // player control and diagnostic publication are not writer prerequisites.
     transition.state_read=read(root,0x44,transition.game); map_facts(transition);
-    const auto ready=session().campaign_run.checkpoint_ready(transition);
+    const auto stage=campaign_menu::room_checkpoint_stage(session().campaign_run.snapshot());
+    const auto ready=session().campaign_run.checkpoint_ready(transition,stage);
     commands::diagnostic_trace("AP_CHECKPOINT stage=checkpoint_trigger ready=%d generation=%llu state_read=%d map_read=%d difficulty_read=%d",
         ready, static_cast<unsigned long long>(transition.generation_after), transition.state_read, transition.map_read, transition.difficulty_read);
 }
@@ -638,7 +679,7 @@ bool restart_checkpoint_reload() {
             session().campaign_run.restart_failed("restart_campaign_info_unavailable");
         else {
             *reinterpret_cast<uintptr_t*>(request+0xa0)=info;
-            load_game(root,request);
+            load_game(root,request,true);
         }
     }
     return true;

@@ -154,6 +154,9 @@ public:
     Result restart_record(bool confirmed, std::string& text) const;
     Result publish_restart_record(bool confirmed, std::string_view text);
     Result clear_restart_records();
+    Result master_launch_record(std::string& text) const;
+    Result publish_master_launch(std::string_view text);
+    Result clear_master_launch();
     Result checkpoint_plan(const Descriptor&, CheckpointPlan&);
     Result begin_checkpoint(const Descriptor&, uint64_t steam_user, CheckpointWrite&);
     Result stage_checkpoint(CheckpointWrite&, std::wstring_view archive);

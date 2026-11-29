@@ -26,6 +26,44 @@ bool restart_values(std::string_view text,uint64_t& sequence,uint32_t& stage,uin
     map=value; return true;
 }
 }
+bool Campaign::clear_master_launch() {
+    if (!lease_->clear_master_launch().ok()) return reject("master_launch_clear_failed");
+    state_.master_stage_id=0;
+    return true;
+}
+bool Campaign::read_master_launch(const std::string& committed_hash) {
+    std::string record;
+    const auto result=lease_->master_launch_record(record);
+    if (result.win32_error==ERROR_FILE_NOT_FOUND) { state_.master_stage_id=0; return true; }
+    if (!result.ok()) return reject("master_launch_read_failed");
+    const auto prefix=contract_+"master-launch=1\nsubtype=6\n";
+    if (record.compare(0,prefix.size(),prefix)!=0) return reject("master_launch_identity_mismatch");
+    auto fields=std::string_view(record).substr(prefix.size());
+    uint32_t stage=0;
+    std::string_view retiring;
+    if (!number(fields,"stage=",stage) || !number(fields,"checkpoint=",master_source_checkpoint_) || !master_source_checkpoint_ ||
+        !field(fields,"retiring=",retiring) || !fields.empty())
+        return reject("master_launch_invalid");
+    const auto route=campaign_menu::stage_route(stage);
+    if (!route || route->variant!=6) return reject("master_launch_stage_invalid");
+    state_.master_stage_id=stage;
+    if (retiring.empty()) return true;
+    if (retiring.size()!=64 || retiring.find_first_not_of("0123456789abcdef")!=retiring.npos) return reject("master_launch_invalid");
+    return retiring!=committed_hash || clear_master_launch();
+}
+bool Campaign::publish_master_launch(const std::string& retiring_hash) {
+    const auto record=contract_+"master-launch=1\nsubtype=6\nstage="+std::to_string(state_.master_stage_id)+
+        "\ncheckpoint="+std::to_string(master_source_checkpoint_)+"\nretiring="+retiring_hash+"\n";
+    return lease_->publish_master_launch(record).ok() || reject("master_launch_write_failed");
+}
+bool Campaign::remember_master_launch(uint32_t stage_id) {
+    const auto route=campaign_menu::stage_route(stage_id);
+    if (!route || route->variant!=6) return true;
+    master_launch_generation_=state_.generation_after;
+    state_.master_stage_id=stage_id;
+    master_source_checkpoint_=state_.checkpoint;
+    return publish_master_launch({});
+}
 bool Campaign::read_restart() {
     const auto discard = [&](const char* reason) {
         owner_->btrace.record(BStage::resume,BStatus::succeeded,reason);
@@ -80,6 +118,13 @@ bool Campaign::persist_restart() {
         "\nmap="+state_.restart_map+"\n";
     if (lease_->publish_restart_record(false,restart_record_).ok()) return true;
     restart_failed("restart_record_write_failed"); return false;
+}
+bool Campaign::admit_resume_target(const std::string& destination,uint32_t stage_id,uint32_t subtype) {
+    if (destination.empty() && (state_.master_stage_id || state_.confirmed.subtype==6)) return reject("master_launch_required");
+    if (!state_.restart_pending) return true;
+    if (restart_loading_ && destination==state_.restart_map && stage_id==state_.restart_stage_id) return true;
+    if (!restart_loading_ && subtype==6 && stage_id && stage_id==state_.master_stage_id) return true;
+    return reject("restart_required_before_resume");
 }
 bool Campaign::begin_restart() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
