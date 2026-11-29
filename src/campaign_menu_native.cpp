@@ -251,15 +251,11 @@ uint32_t unlockable_id(std::string_view name) {
     for (const auto c:name) key=31*key+static_cast<uint8_t>(c);
     return key;
 }
-void present_save_title(uintptr_t screen,uintptr_t name,const save::CampaignSnapshot& snapshot) {
-    const auto row_projection=menu().projection();
-    const char* title=nullptr;
-    for (uint32_t i=0;i<row_projection.count;++i) {
-        if (row_projection.rows[i].id==snapshot.stage_id) {
-            title=row_projection.rows[i].title;
-            break;
-        }
-    }
+const sc_campaign_row* stage_row(const Projection& projection,uint32_t id) {
+    for (uint32_t i=0;i<projection.count;++i) if (projection.rows[i].id==id) return &projection.rows[i];
+    return nullptr;
+}
+void present_save_title(uintptr_t screen,uintptr_t name,const char* title) {
     if (name) swf_set_text(name,title ? title : "");
     if (name && title && *title) {
         save::NativeString actual{};
@@ -273,16 +269,16 @@ void present_save_title(uintptr_t screen,uintptr_t name,const save::CampaignSnap
             "checkpoint_title_binding_pending",0,{{"title",name!=0},{"row",title!=nullptr}},screen);
     }
 }
-void present_save_preview(uintptr_t screen,const save::CampaignSnapshot& snapshot) {
+void present_save_preview(uintptr_t screen,const std::string& map,const char* title) {
     uintptr_t table=0,method=0;
     if (!read(screen,0,table) || !read(table,0x70,method) || !method) return;
     const auto root=reinterpret_cast<uintptr_t(*)(uintptr_t)>(method)(screen);
     const auto preview=swf_child(swf_child(root,"_center"),"saveInfo");
     if (!preview) return;
     uintptr_t declaration=0,material=0,registry=0;
-    if (snapshot.checkpoint && !snapshot.map.empty()) {
+    if (!map.empty()) {
         const auto manager=map_manager();
-        if (manager && read(manager,8,registry) && registry) declaration=map_lookup(registry,snapshot.map.c_str(),1,0);
+        if (manager && read(manager,8,registry) && registry) declaration=map_lookup(registry,map.c_str(),1,0);
         if (declaration) read(declaration,0x138,material);
     }
     original_sprite_visibility(preview,material!=0,1);
@@ -294,10 +290,10 @@ void present_save_preview(uintptr_t screen,const save::CampaignSnapshot& snapsho
     const auto bar=swf_child(preview,"saveInfoBar");
     if (bar) original_sprite_visibility(bar,1,1);
     const auto name=swf_child(swf_child(bar,"mapName"),"txtVal",true);
-    present_save_title(screen,name,snapshot);
+    present_save_title(screen,name,title);
 }
-void safe_present_save_preview(uintptr_t screen,const save::CampaignSnapshot& snapshot) {
-    __try { present_save_preview(screen,snapshot); }
+void safe_present_save_preview(uintptr_t screen,const std::string& map,const char* title) {
+    __try { present_save_preview(screen,map,title); }
     __except(EXCEPTION_EXECUTE_HANDLER) {
         save::session().btrace.record(save::BStage::profile_output,save::BStatus::blocked, "campaign_save_preview_widget_fault",0,{},screen);
     }
@@ -1346,11 +1342,16 @@ void populate(uintptr_t screen,uintptr_t list) {
     shown_verified = true;
     focus(screen);
 }
+void select_mission(const Projection& projection,const sc_campaign_row& row,uint64_t generation,bool known,bool completed) {
+    fast_travel::entry_policy().selected(projection.namespace_id.c_str(),row.map,generation,known,completed);
+    menu().selected(row.id);
+    menu().load_requested(row.id,projection,native::evidence_scope());
+}
 void load(uintptr_t screen,int index) {
     if (!active()) { original_load(screen,index); return; }
     auto& session=save::session();
     const bool row_valid=index>=0 && static_cast<uint32_t>(index)<shown.count;
-    const bool unlocked=row_valid && (shown.rows[index].flags&SC_CAMPAIGN_UNLOCKED);
+    const bool unlocked=row_valid && shown.namespace_id==session.namespace_id() && (shown.rows[index].flags&SC_CAMPAIGN_UNLOCKED);
     if (!session.accepts_requests() || screen!=shown_screen || !unlocked) {
         session.btrace.record(save::BStage::checkpoint_factory,save::BStatus::blocked,"mission_load_row_blocked",0,
             {{"accepting",session.accepts_requests()},{"screen_equal",screen==shown_screen},
@@ -1366,7 +1367,7 @@ void load(uintptr_t screen,int index) {
         return;
     }
     session.campaign_run.cancel_menu_save();
-    if (!session.campaign_run.prepare_menu_save(boundary)) {
+    if (!session.campaign_run.prepare_menu_save(boundary,shown.rows[index].id)) {
         session.btrace.record(save::BStage::checkpoint_factory,save::BStatus::blocked,"mission_presave_unavailable",0,
             {{"generation",boundary.generation_after},{"observed",boundary.observed},
              {"observation_reason",boundary.observation_reason},{"depth",boundary.depth}},screen);
@@ -1380,10 +1381,7 @@ void load(uintptr_t screen,int index) {
         completion_known=true;
     }
     __except(EXCEPTION_EXECUTE_HANDLER) {}
-    const auto& namespace_id=session.namespace_id();
-    fast_travel::entry_policy().selected(namespace_id.c_str(),shown.rows[index].map, boundary.generation_after,completion_known,completed);
-    menu().selected(shown.rows[index].id);
-    menu().load_requested(shown.rows[index].id, shown, native::evidence_scope());
+    select_mission(shown,shown.rows[index],boundary.generation_after,completion_known,completed);
     session.btrace.record(save::BStage::checkpoint_factory,save::BStatus::entered,"mission_native_load_invoked",0,
         {{"index",static_cast<uint64_t>(index)},{"row_id",shown.rows[index].id},
          {"generation",boundary.generation_after}},screen);
@@ -1551,7 +1549,7 @@ bool restart_mission_request(uintptr_t request,std::string& destination,uint32_t
 }
 bool admit_mission_entry(uintptr_t request,int32_t subtype,uintptr_t entry,uint32_t index,const sc_campaign_row& row) {
     const auto route=stage_route(row.id);
-    if (subtype==6) return route && route->variant==6 && entry==mapload_for(*route);
+    if (subtype==6) return entry && route && route->variant==6 && entry==mapload_for(*route);
     if (entry!=reinterpret_cast<uintptr_t>(&entries[index])) return false;
     return !route || route->variant!=6 || checkpoint_request(request,row.id);
 }
@@ -1592,6 +1590,7 @@ bool mission_request(uintptr_t request,std::string& destination,uint32_t* stage_
     }
     uintptr_t entry=0;
     char map[192]{};
+    if (shown.namespace_id!=save::session().namespace_id()) return false;
     if (!read_mission_destination(request,subtype,entry,map)) return false;
     const auto selected=menu().focus_id();
     for (uint32_t i=0;i<shown.count;++i) {
@@ -1602,9 +1601,54 @@ bool mission_request(uintptr_t request,std::string& destination,uint32_t* stage_
     trace_stage_request(selected,subtype,subtype,"mission_row_not_found",save::BStatus::refused);
     return false;
 }
-const char* resume_label(const save::CampaignSnapshot& snapshot) {
-    if (snapshot.restart_pending) return player_strings::menu_restart_stage;
-    return snapshot.map=="game/hub/hub"?player_strings::menu_return_to_fortress:player_strings::menu_resume_checkpoint;
+bool master_continue_request(uintptr_t request,uint32_t stage_id,std::string& destination) {
+    const auto projection=menu().projection();
+    const auto row=stage_row(projection,stage_id);
+    const auto route=stage_route(stage_id);
+    if (!available() || projection.namespace_id!=save::session().namespace_id() || !row || !(row->flags&SC_CAMPAIGN_UNLOCKED) ||
+        !route || std::strcmp(row->map,route->map) || !checkpoint_request(request,stage_id)) return false;
+    uintptr_t entry=0;
+    if (!read(request,0xb0,entry) || !admit_selected_mission(request,6,entry,0,*row,destination,nullptr)) return false;
+    select_mission(projection,*row,native::checkpoint_transition().generation_after,true,(row->flags&SC_CAMPAIGN_COMPLETED)!=0);
+    return true;
+}
+uint32_t room_checkpoint_stage(const save::CampaignSnapshot& snapshot) {
+    if (!snapshot.master_stage_id || snapshot.native_subtype==6) return 0;
+    if (snapshot.stage_id==1 && snapshot.map=="game/hub/hub") return 1;
+    const auto projection=menu().projection();
+    if (projection.namespace_id!=save::session().namespace_id()) return 0;
+    const auto row=stage_row(projection,snapshot.stage_id);
+    const auto route=stage_route(snapshot.stage_id);
+    return row && route && route->variant!=6 && snapshot.map==route->map && snapshot.map==row->map ? row->id : 0;
+}
+ContinueTarget master_for_room(const save::CampaignSnapshot& snapshot,const Projection& projection) {
+    for (uint32_t i=0;i<projection.count;++i) {
+        const auto& row=projection.rows[i];
+        const auto route=stage_route(row.id);
+        if (!route || route->variant!=6 || !(row.flags&SC_CAMPAIGN_UNLOCKED) || std::strcmp(route->map,row.map)) continue;
+        if (snapshot.master_stage_id ? row.id==snapshot.master_stage_id : snapshot.confirmed.map==route->map)
+            return {ContinueAction::master_level,row.id};
+    }
+    return {ContinueAction::choose_mission};
+}
+ContinueTarget projected_continue(const save::CampaignSnapshot& snapshot,const Projection& projection) {
+    const auto& saved=snapshot.confirmed;
+    const bool projected=projection.count && projection.namespace_id==save::session().namespace_id();
+    if (!snapshot.master_stage_id) {
+        if (snapshot.restart_pending) return {projected ? ContinueAction::restart : ContinueAction::wait,snapshot.restart_stage_id};
+        if (!snapshot.checkpoint || saved.map=="game/hub/hub") return {ContinueAction::checkpoint,saved.id};
+        if (projected && saved.subtype!=6 && stage_row(projection,saved.id)) return {ContinueAction::checkpoint,saved.id};
+    }
+    if (!projected) return {ContinueAction::wait};
+    return master_for_room(snapshot,projection);
+}
+ContinueTarget continue_target(const save::CampaignSnapshot& snapshot) {
+    return projected_continue(snapshot,menu().projection());
+}
+const char* resume_label(ContinueAction action,bool hub) {
+    if (action==ContinueAction::restart || action==ContinueAction::master_level) return player_strings::menu_restart_stage;
+    if (action==ContinueAction::choose_mission) return player_strings::menu_choose_mission;
+    return hub?player_strings::menu_return_to_fortress:player_strings::menu_resume_checkpoint;
 }
 bool campaign_action_widgets(uintptr_t screen,uintptr_t list,uintptr_t& resume,uintptr_t& choose,uintptr_t& focused) {
     uintptr_t children=0;
@@ -1625,10 +1669,9 @@ void label_campaign_action(uintptr_t widget,const char* wanted) {
             !memory.copy(reinterpret_cast<uintptr_t>(current.data),text,size_t(current.length)+1).reason && !std::strcmp(text,wanted)) return;
         string_assign(widget+0x188,wanted);
 }
-void select_campaign_action(uintptr_t list,uintptr_t choose,uintptr_t focused,uintptr_t resume,bool hub,bool entered) {
+void select_campaign_action(uintptr_t list,uintptr_t choose,uintptr_t focused,uintptr_t resume,bool hub,bool entered,bool projected) {
     uintptr_t table=0,select=0;
     int32_t choose_state=0;
-    const bool projected=menu().projection().count!=0;
     if (!read(choose,0x154,choose_state)) return;
     const bool became_available=projected && choose_state==5;
     if (became_available) widget_state(choose,focused==choose?3:1);
@@ -1639,17 +1682,24 @@ void present_campaign_actions(uintptr_t screen,bool entered) {
     if (!available() || !active() || !save::session().accepts_requests()) return;
     int32_t state=-1;
     if (!read(screen,0x108,state) || state!=2) return;
-    auto snapshot=save::session().campaign_run.snapshot();
-    if (snapshot.restart_pending) snapshot.map=snapshot.restart_map;
-    safe_present_save_preview(screen,snapshot);
+    const auto snapshot=save::session().campaign_run.snapshot();
+    const auto projection=menu().projection();
+    const auto target=projected_continue(snapshot,projection);
+    const bool projected=projection.count && projection.namespace_id==save::session().namespace_id();
+    const auto row=projected ? stage_row(projection,target.stage_id) : nullptr;
+    std::string map;
+    if (target.action==ContinueAction::checkpoint) map=snapshot.confirmed.map;
+    else if (target.action==ContinueAction::restart) map=snapshot.restart_map;
+    else if (row) map=row->map;
+    safe_present_save_preview(screen,map,row ? row->title : nullptr);
     if (!snapshot.checkpoint) return;
     const auto list=list_for(screen);
     uintptr_t resume=0,choose=0,focused=0;
     if (!campaign_action_widgets(screen,list,resume,choose,focused)) return;
-    const bool hub=snapshot.map=="game/hub/hub";
-    label_campaign_action(resume,resume_label(snapshot));
+    const bool hub=map=="game/hub/hub";
+    label_campaign_action(resume,resume_label(target.action,hub));
     label_campaign_action(choose,player_strings::menu_choose_mission);
-    select_campaign_action(list,choose,focused,resume,hub,entered);
+    select_campaign_action(list,choose,focused,resume,hub,entered,projected);
 }
 void pump_campaign(uintptr_t screen,void (*pump)(uintptr_t)) {
     uintptr_t declaration=0;
