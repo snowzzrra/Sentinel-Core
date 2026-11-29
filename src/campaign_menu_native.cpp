@@ -799,7 +799,8 @@ bool present_found_root(uintptr_t root,uintptr_t meter_root,bool independent) {
     const bool row_found=menu().summary(campaign.stage_id,save::session().namespace_id(),summary,&revision);
     if (summary.known!=1) {
         original_sprite_visibility(label,0,1);
-        special::present_combat_progress(root,label,false);
+        // the kill counter is room-wide and checks its own visibility, so an unknown item summary must not hide it
+        special::present_combat_progress(root,label,true);
         if (meter_root) original_sprite_visibility(meter_root,0,1);
         save::session().btrace.record(stage,save::BStatus::pending,
             "hud_found_summary_unknown",0,{{"revision",revision},{"row_found",row_found},{"known",summary.known}},root);
@@ -1544,6 +1545,28 @@ bool admit_mission_entry(uintptr_t request,int32_t subtype,uintptr_t entry,uint3
     if (entry!=reinterpret_cast<uintptr_t>(&entries[index])) return false;
     return !route || route->variant!=6 || checkpoint_request(request,row.id);
 }
+void trace_stage_request(uint32_t row_id,int32_t subtype_in,int32_t subtype_out,const char* decision,save::BStatus status) {
+    save::session().btrace.record(save::BStage::checkpoint_factory,status,decision,0,
+        {{"row_id",row_id},{"subtype_in",subtype_in},{"subtype_out",subtype_out}});
+}
+bool admit_selected_mission(uintptr_t request,int32_t subtype,uintptr_t entry,uint32_t index,const sc_campaign_row& row,
+                            std::string& destination,uint32_t* stage_id) {
+    if (!admit_mission_entry(request,subtype,entry,index,row)) {
+        trace_stage_request(row.id,subtype,subtype,"mission_entry_refused",save::BStatus::refused);
+        return false;
+    }
+    int32_t converted=0;
+    const auto route=stage_route(row.id);
+    // a master level row must leave as a master level request; otherwise the base map loads under its name
+    if (!read(request,0x98,converted) || (route && route->variant==6 && converted!=6)) {
+        trace_stage_request(row.id,subtype,converted,"master_level_request_not_converted",save::BStatus::refused);
+        return false;
+    }
+    trace_stage_request(row.id,subtype,converted,"mission_request_admitted",save::BStatus::succeeded);
+    if (stage_id) *stage_id=row.id;
+    destination=row.map;
+    return true;
+}
 bool read_mission_destination(uintptr_t request,int32_t subtype,uintptr_t& entry,char (&map)[192]) {
     save::NativeString name{};
     if (!read(request,subtype==6?0xb0:0xa8,entry) || !read(request,0x30,name) || name.length<1 || name.length>=192 ||
@@ -1553,7 +1576,10 @@ bool read_mission_destination(uintptr_t request,int32_t subtype,uintptr_t& entry
 bool mission_request(uintptr_t request,std::string& destination,uint32_t* stage_id) {
     int32_t subtype=0;
     if (!read(request,0x98,subtype)) return false;
-    if (subtype!=2 && subtype!=6) return true;
+    if (subtype!=2 && subtype!=6) {
+        trace_stage_request(menu().focus_id(),subtype,subtype,"mission_request_passthrough",save::BStatus::succeeded);
+        return true;
+    }
     uintptr_t entry=0;
     char map[192]{};
     if (!read_mission_destination(request,subtype,entry,map)) return false;
@@ -1561,10 +1587,9 @@ bool mission_request(uintptr_t request,std::string& destination,uint32_t* stage_
     for (uint32_t i=0;i<shown.count;++i) {
         const auto& row=shown.rows[i];
         if (row.id!=selected || !(row.flags&SC_CAMPAIGN_UNLOCKED) || std::strcmp(map,row.map)) continue;
-        if (!admit_mission_entry(request,subtype,entry,i,row)) return false;
-        if (stage_id) *stage_id=row.id;
-        destination=map; return true;
+        return admit_selected_mission(request,subtype,entry,i,row,destination,stage_id);
     }
+    trace_stage_request(selected,subtype,subtype,"mission_row_not_found",save::BStatus::refused);
     return false;
 }
 const char* resume_label(const save::CampaignSnapshot& snapshot) {
