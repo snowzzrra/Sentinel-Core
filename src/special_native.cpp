@@ -1307,7 +1307,9 @@ struct ProjectionFrame {
         toggle_fallback_ready = false;
         Rect icon{};
         if (!arrow_fallback || !bounds(active_icon, parent, icon)) return;
-        const float icon_x = center(icon).x;
+        // the toggle sits in the gap the native arrow uses, between the special weapon and the flame belch
+        const bool gap = flame_visual && flame_icon_bounds.tl.x > icon.br.x;
+        const float icon_x = gap ? (icon.br.x + flame_icon_bounds.tl.x) * 0.5f : center(icon).x;
         toggle_key_target = {icon_x, keycap_baseline_y + (donor_center.x - icon_x) * keycap_row_slope};
         toggle_fallback_ready = true;
         hud_trace.record(save::BStage::profile_prepare, save::BStatus::succeeded, "switch_arrow_fallback", epoch,
