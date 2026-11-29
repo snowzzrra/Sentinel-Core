@@ -645,6 +645,7 @@ struct ProjectionFrame {
     };
     bool active_cached{}, active_icon_visual{}, active_movie{}, active_position_valid{}, active_stage_forward{};
     bool arrow_origins{}, arrow_ready{}, arrow_visual{}, created{}, flame_visual{}, graphics_applied{}, donor_visual{};
+    bool arrow_fallback{}, toggle_fallback_ready{};
     bool known{}, native_arrow_visual{}, native_backer_visual{}, native_layout{}, new_refill{}, refill_frame_changed{};
     bool refill_offsets{}, refill_visual{}, source_cached{}, source_icon_visual{}, switch_available{}, visible_plate{};
     uintptr_t active_icon{}, active_root{}, ammo_donor{}, ammo_glyph{}, arrow_geometry{}, arrow_source{};
@@ -992,12 +993,15 @@ struct ProjectionFrame {
     }
     void find_switch_failure() {
         switch_failure = nullptr;
+        arrow_fallback = false;
         if (switch_available) {
             if (!arrow_source) switch_failure = "switch_source_missing";
             else if (!native_arrow) switch_failure = "switch_arrow_leaf_missing";
             else if (!native_arrow_visual) {
                 Rect raw{};
-                switch_failure = raw_bounds(native_arrow, raw) ? "switch_arrow_stage_transform_failed" : "switch_arrow_bounds_missing";
+                // without other equipment the native arrow is never drawn; anchor the toggle on the special icon instead
+                if (raw_bounds(native_arrow, raw)) switch_failure = "switch_arrow_stage_transform_failed";
+                else arrow_fallback = true;
             } else switch_failure = active_geometry_failure();
         }
     }
@@ -1024,7 +1028,7 @@ struct ProjectionFrame {
         }
     }
     void place_arrow() {
-        if (!switch_available || switch_failure) return;
+        if (!switch_available || switch_failure || arrow_fallback) return;
         if (!special_arrow) special_arrow = clone(arrow_source, parent, "apSpecialSwitch", created);
         if (!special_arrow) {
             switch_failure = "switch_clone_failed";
@@ -1295,12 +1299,24 @@ struct ProjectionFrame {
         keycap_baseline_y = donor_center.y;
         refill_key_target = {refill_anchor.x, keycap_baseline_y + (donor_center.x - refill_anchor.x) * keycap_row_slope};
         toggle_key_target = {toggle_target.x, keycap_baseline_y + (donor_center.x - toggle_target.x) * keycap_row_slope};
+        measure_fallback_toggle(donor_center, keycap_row_slope);
         bind_failure = nullptr;
         return true;
     }
+    void measure_fallback_toggle(Point donor_center, float keycap_row_slope) {
+        toggle_fallback_ready = false;
+        Rect icon{};
+        if (!arrow_fallback || !bounds(active_icon, parent, icon)) return;
+        const float icon_x = center(icon).x;
+        toggle_key_target = {icon_x, keycap_baseline_y + (donor_center.x - icon_x) * keycap_row_slope};
+        toggle_fallback_ready = true;
+        hud_trace.record(save::BStage::profile_prepare, save::BStatus::succeeded, "switch_arrow_fallback", epoch,
+                         {{"selected", owner.selected}, {"owns_crucible", owner.owns_crucible}, {"owns_hammer", owner.owns_hammer},
+                          {"toggle_x", trace_point({icon_x, 0})}}, element);
+    }
     bool apply_keycaps() {
         const auto ammo_key = keys & 0xff;
-        const auto toggle_key = arrow_ready ? (keys >> 8) & 0xff : 0;
+        const auto toggle_key = arrow_ready || toggle_fallback_ready ? (keys >> 8) & 0xff : 0;
         if (!bind_key(refill_bind, "apAmmoRefillBind", ammo_key, refill_key_target, "ammo_keycap_missing", "ammo_text_failed") ||
             !bind_key(special_bind, "apSpecialToggleBind", toggle_key, toggle_key_target, "toggle_keycap_missing", "toggle_text_failed")) {
             hud_trace.record(save::BStage::profile_prepare, save::BStatus::refused, bind_failure ? bind_failure : "hud_native_keycap_bind_failed", epoch,
