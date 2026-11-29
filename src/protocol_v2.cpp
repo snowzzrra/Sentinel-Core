@@ -35,7 +35,7 @@ NativeRequest points(const Payload& decoded, const submission& input, uint32_t) 
     const auto& payload = std::get<weapon_points_payload>(decoded);
     auto out = request<::sc_weapon_points_request>(input, static_cast<uint32_t>(payload.index()));
     if (const auto* value = std::get_if<weapon_points_grant_payload>(&payload)) {
-        out.amount = value->amount; out.expected_gained = value->expected_gained;
+        out.amount = value->amount;
     }
     return out;
 }
@@ -54,7 +54,7 @@ NativeRequest currencies(const Payload& decoded, const submission& input, uint32
     auto out = request<::sc_currency_request>(input, static_cast<uint32_t>(payload.index()));
     std::visit([&](const auto& value) { out.currency = value.currency; }, payload);
     if (const auto* value = std::get_if<currencies_grant_payload>(&payload)) {
-        out.amount = value->amount; out.expected_gained = value->expected_gained;
+        out.amount = value->amount;
     }
     return out;
 }

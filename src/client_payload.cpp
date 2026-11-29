@@ -17,7 +17,6 @@ bool weapon_points(const ::sc_weapon_points_request& v, Bytes& bytes) {
     case 1: {
         weapon_points_grant_payload out{};
         out.amount = v.amount;
-        out.expected_gained = v.expected_gained;
         return pack<weapon_points_payload>(out, bytes);
     }
     default: return false;

@@ -1,4 +1,4 @@
-// Generated from protocol/schema.json; regenerate: python -B tools/generate_protocol.py; schema-sha256: 2062c83280da66d6ae7d1a06da556754246b18c84df95cc76690c40cb597a584; generator-format: 1. DO NOT EDIT.
+// Generated from protocol/schema.json; regenerate: python -B tools/generate_protocol.py; schema-sha256: eebb719b8fbf515327882c76597b79b2eece3eb9feec94161bfe2edf2bf0b92c; generator-format: 1. DO NOT EDIT.
 #pragma once
 #include "sentinel_inspection.h"
 #include <array>
@@ -592,7 +592,6 @@ struct weapon_points_observe_payload {
 };
 struct weapon_points_grant_payload {
     uint32_t amount{};
-    uint32_t expected_gained{};
 };
 struct sc_campaign_row {
     uint32_t id{};

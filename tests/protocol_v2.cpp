@@ -341,8 +341,8 @@ void cancellation(V2Connection& connection, void (*resume)(), void (*park)(), HA
 }
 void admission_refusals(V2Connection& connection, std::atomic<uint64_t>& executions) {
     const auto before = executions.load();
-    auto input = submission(connection, "not-admitted"); input.reference.command_type = 18; input.reference.namespace_id.fill('a');
-    auto body = encode(input); const auto payload = encode(generated::weapon_points_payload{generated::weapon_points_grant_payload{3,0}});
+    auto input = submission(connection, "not-admitted"); input.reference.command_type = 18; input.reference.payload_revision = 2; input.reference.namespace_id.fill('a');
+    auto body = encode(input); const auto payload = encode(generated::weapon_points_payload{generated::weapon_points_grant_payload{3}});
     body.insert(body.end(),payload.begin(),payload.end());
     const auto refused = request(connection,2,body);
     CHECK(refused.error == v2::CommandError::none && refused.execution.state == SC_DIAGNOSTIC_REJECTED && refused.execution.reason == SC_NATIVE_BINDING_FAILED);
@@ -435,8 +435,8 @@ void observations(V2Connection& connection) {
     CHECK(result.transport == ProbeResult::ok && result.wire == WireResult::ok);
     generated::sc_status status; CHECK(generated::decode(Bytes(result.body.begin() + 36, result.body.end()), status));
     CHECK(status.abi_version == SC_ABI_VERSION);
-    input.command_type = 18; body = encode(input);
-    const auto grant = encode(generated::weapon_points_payload{generated::weapon_points_grant_payload{3, 0}});
+    input.command_type = 18; input.payload_revision = 2; body = encode(input);
+    const auto grant = encode(generated::weapon_points_payload{generated::weapon_points_grant_payload{3}});
     body.insert(body.end(), grant.begin(), grant.end());
     const auto rejected = connection.exchange(1, body, 2000);
     CHECK(rejected.transport == ProbeResult::ok && rejected.wire == WireResult::unsupported_operation);

@@ -153,8 +153,7 @@ Evidence points_evidence(const Request& request, const Result& result, const sc_
         return entered(execution, EffectEvidence::no_effect);
     const auto flags = SC_WUP_BEFORE_VALID | SC_WUP_AFTER_VALID;
     const bool exact = (value.flags & flags) == flags && !value.native_exception &&
-        uint64_t(value.balance_before) + r.amount == value.balance_after &&
-        uint64_t(value.gained_before) + r.amount == value.gained_after;
+        uint64_t(value.balance_before) + r.amount == value.balance_after;
     return entered(execution, exact ? EffectEvidence::observed_effect : EffectEvidence::effect_unknown);
 }
 Evidence currency_evidence(const Request& request, const Result& result, const sc_diagnostic_result& execution) {

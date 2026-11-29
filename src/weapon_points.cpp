@@ -28,16 +28,15 @@ bool suppress(bool active, Source source, uint32_t currency, int32_t delta, bool
 }
 bool valid(const sc_weapon_points_request& r) {
     if (!valid_namespace_id(r.namespace_id) || r.kind > SC_WUP_GRANT) return false;
-    return r.kind == SC_WUP_OBSERVE ? !r.amount && !r.expected_gained :
-        r.amount > 0 && r.amount <= SC_WEAPON_POINTS_MAX_GRANT && r.expected_gained <= INT_MAX-r.amount;
+    return r.kind == SC_WUP_OBSERVE ? !r.amount : r.amount > 0 && r.amount <= SC_WEAPON_POINTS_MAX_GRANT;
 }
 bool same(const sc_weapon_points_request& a, const sc_weapon_points_request& b) {
-    return a.kind == b.kind && a.amount == b.amount && a.expected_gained == b.expected_gained &&
+    return a.kind == b.kind && a.amount == b.amount &&
         !std::memcmp(a.namespace_id, b.namespace_id, sizeof(a.namespace_id));
 }
 sc_weapon_points_result initial(const sc_weapon_points_request& r) {
     sc_weapon_points_result out{}; out.size = sizeof(out); out.abi_version = SC_WEAPON_POINTS_ABI_VERSION;
-    out.kind = r.kind; out.amount = r.amount; out.expected_gained = r.expected_gained;
+    out.kind = r.kind; out.amount = r.amount;
     std::memcpy(out.namespace_id, r.namespace_id, sizeof(out.namespace_id));
     return out;
 }
@@ -52,15 +51,16 @@ void execute(const sc_weapon_points_request& r, sc_weapon_points_result& out, co
     if (r.kind == SC_WUP_OBSERVE) {
         out.flags |= SC_WUP_AFTER_VALID; out.outcome = SC_WUP_OBSERVED; return;
     }
-    if (out.gained_before != r.expected_gained || out.balance_before > INT_MAX-r.amount) {
+    if (out.balance_before > INT_MAX-r.amount) {
         out.outcome = SC_WUP_PRECONDITION; return;
     }
     out.flags |= SC_WUP_NATIVE_ENTERED;
     out.native_exception = calls.grant(calls.context, player, r.amount);
     const bool read = calls.read(calls.context, player, out.balance_after, out.gained_after);
     if (read) out.flags |= SC_WUP_AFTER_VALID;
-    if (out.native_exception || !read || out.balance_after != out.balance_before+r.amount ||
-        out.gained_after != out.gained_before+r.amount) { out.outcome = SC_WUP_NATIVE_FAILED; return; }
+    if (out.native_exception || !read || out.balance_after != out.balance_before+r.amount) {
+        out.outcome = SC_WUP_NATIVE_FAILED; return;
+    }
     if (!calls.refresh(calls.context, player)) { out.outcome = SC_WUP_REFRESH_FAILED; return; }
     out.flags |= SC_WUP_REFRESHED; out.outcome = SC_WUP_GRANTED;
 }

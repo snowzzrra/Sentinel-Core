@@ -132,17 +132,21 @@ uintptr_t player(void*) {
         return map ? reinterpret_cast<uintptr_t(*)(uintptr_t,uint32_t)>(image_base+0x69af70)(map,0) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-bool read_currency(void*, uintptr_t p, uint32_t currency, uint32_t& balance, uint32_t& gained) {
+bool read_value(uintptr_t p, uint32_t currency, uintptr_t offset, uint32_t& value) {
     __try {
         using Get = int32_t(*)(uintptr_t,uint32_t);
-        const auto b = reinterpret_cast<Get>(image_base+0x13e8680)(p,currency);
-        const auto g = reinterpret_cast<Get>(image_base+0x13e8690)(p,currency);
-        if (b < 0 || g < 0) return false;
-        balance = static_cast<uint32_t>(b); gained = static_cast<uint32_t>(g); return true;
+        const auto result = reinterpret_cast<Get>(image_base+offset)(p,currency);
+        if (result < 0) return false;
+        value = static_cast<uint32_t>(result);
+        return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-bool read(void* context, uintptr_t p, uint32_t& balance, uint32_t& gained) {
-    return read_currency(context, p, 0, balance, gained);
+bool read_currency(void*, uintptr_t p, uint32_t currency, uint32_t& balance, uint32_t& gained) {
+    return read_value(p, currency, 0x13e8680, balance) && read_value(p, currency, 0x13e8690, gained);
+}
+bool read(void*, uintptr_t p, uint32_t& balance, uint32_t& gained) {
+    if (!read_value(p, 0, 0x13e8690, gained)) gained = UINT32_MAX;
+    return read_value(p, 0, 0x13e8680, balance);
 }
 uint32_t grant_currency(void*, uintptr_t p, uint32_t currency, uint32_t amount, bool& entered) {
     uint32_t error = 0;

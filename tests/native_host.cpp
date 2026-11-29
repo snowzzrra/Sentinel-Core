@@ -230,11 +230,11 @@ void registry_evidence_contract() {
     CHECK(deathlink->classify(remote, accepted, execution).effect == EffectEvidence::dispatch_only);
     accepted.outcome = SC_DEATHLINK_OUTCOME_QUEUE_FULL;
     CHECK(deathlink->classify(remote, accepted, execution).effect == EffectEvidence::effect_unknown);
-    const auto* descriptor = registry::descriptor(18, 1);
-    generated::Payload payload = generated::weapon_points_payload{generated::weapon_points_grant_payload{3, 0}};
+    const auto* descriptor = registry::descriptor(18, 2);
+    generated::Payload payload = generated::weapon_points_payload{generated::weapon_points_grant_payload{3}};
     generated::Bytes bytes;
     CHECK(descriptor->encode_payload(payload, bytes));
-    CHECK(bytes == generated::Bytes({1,0,0,0,3,0,0,0,0,0,0,0}));
+    CHECK(bytes == generated::Bytes({1,0,0,0,3,0,0,0}));
     generated::Payload decoded{};
     CHECK(descriptor->decode_payload(bytes, decoded));
     CHECK(std::get<generated::weapon_points_grant_payload>(std::get<generated::weapon_points_payload>(decoded)).amount == 3);

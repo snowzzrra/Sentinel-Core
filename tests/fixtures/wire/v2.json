@@ -30,8 +30,8 @@
       "operation": 6,
       "response": true,
       "size": 100,
-      "sha256": "ce36b36fe6e47c020d4a44a53c599629fd56f1509932a9b036f10bc82629c915",
-      "expect": {"supported": [[1, 1], [5, 1], [18, 1]]},
+      "sha256": "55ccc4ebd5a6694469acd31fc24f8e1756bb327a8d4a3b531a0c13c6dcca1546",
+      "expect": {"supported": [[1, 1], [5, 1], [18, 2]]},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
@@ -43,7 +43,7 @@
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "scope", "width": 36, "value": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000"},
         {"offset": 68, "field": "supported_count", "width": 4, "value": 3, "hex": "03000000"},
-        {"offset": 72, "field": "supported", "width": 12, "value": [[1, 1], [5, 1], [18, 1]], "hex": "010001000500010012000100"},
+        {"offset": 72, "field": "supported", "width": 12, "value": [[1, 1], [5, 1], [18, 2]], "hex": "010001000500010012000200"},
         {"offset": 84, "field": "limits", "width": 16, "value": {"max_frame": 16384, "execution_slots": 8, "full_result_ms": 30000, "identity_capacity": 65536}, "hex": "00400000080000003075000000000100"}
       ]
     },
@@ -53,22 +53,22 @@
       "family": "command",
       "operation": 2,
       "response": false,
-      "size": 177,
-      "sha256": "27e2692dd56d94c84efe29704deedb3f824dc30aad87b5b492c76581efaed62f",
+      "size": 173,
+      "sha256": "4c001cbadea09a634227cf400e6f617ba79e7fd7e160e9dcb6eed91236607975",
       "expect": {"amount": 3, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
         {"offset": 6, "field": "operation", "width": 2, "value": 2, "hex": "0200"},
-        {"offset": 8, "field": "payload_length", "width": 4, "value": 145, "hex": "91000000"},
+        {"offset": 8, "field": "payload_length", "width": 4, "value": 141, "hex": "8d000000"},
         {"offset": 12, "field": "result", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100"},
+        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000200"},
         {"offset": 145, "field": "save_binding", "width": 16, "value": "09000000000000000000000000000000", "hex": "09000000000000000000000000000000"},
         {"offset": 161, "field": "deadline_ms", "width": 4, "value": 1000, "hex": "e8030000"},
-        {"offset": 165, "field": "typed_payload", "width": 12, "value": {"tag": 1, "amount": 3, "expected_gained": 0}, "hex": "010000000300000000000000"}
+        {"offset": 165, "field": "typed_payload", "width": 8, "value": {"tag": 1, "amount": 3}, "hex": "0100000003000000"}
       ]
     },
     {
@@ -77,22 +77,22 @@
       "family": "command",
       "operation": 2,
       "response": false,
-      "size": 177,
-      "sha256": "27e2692dd56d94c84efe29704deedb3f824dc30aad87b5b492c76581efaed62f",
+      "size": 173,
+      "sha256": "4c001cbadea09a634227cf400e6f617ba79e7fd7e160e9dcb6eed91236607975",
       "expect": {"duplicate": "same", "executions": 1},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
         {"offset": 6, "field": "operation", "width": 2, "value": 2, "hex": "0200"},
-        {"offset": 8, "field": "payload_length", "width": 4, "value": 145, "hex": "91000000"},
+        {"offset": 8, "field": "payload_length", "width": 4, "value": 141, "hex": "8d000000"},
         {"offset": 12, "field": "result", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100"},
+        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000200"},
         {"offset": 145, "field": "save_binding", "width": 16, "value": "09000000000000000000000000000000", "hex": "09000000000000000000000000000000"},
         {"offset": 161, "field": "deadline_ms", "width": 4, "value": 1000, "hex": "e8030000"},
-        {"offset": 165, "field": "typed_payload", "width": 12, "value": {"tag": 1, "amount": 3, "expected_gained": 0}, "hex": "010000000300000000000000"}
+        {"offset": 165, "field": "typed_payload", "width": 8, "value": {"tag": 1, "amount": 3}, "hex": "0100000003000000"}
       ]
     },
     {
@@ -101,22 +101,22 @@
       "family": "command",
       "operation": 2,
       "response": false,
-      "size": 177,
-      "sha256": "39a356735455e5f8210e012eb2af8887c1fff79b0cff8253d35bf0771d03725a",
+      "size": 173,
+      "sha256": "220b6642bca9c31c14b60e3a497becb5003aa24b870ee810d460924ef2d01363",
       "expect": {"duplicate": "mismatch", "executions": 1},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
         {"offset": 6, "field": "operation", "width": 2, "value": 2, "hex": "0200"},
-        {"offset": 8, "field": "payload_length", "width": 4, "value": 145, "hex": "91000000"},
+        {"offset": 8, "field": "payload_length", "width": 4, "value": 141, "hex": "8d000000"},
         {"offset": 12, "field": "result", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100"},
+        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000200"},
         {"offset": 145, "field": "save_binding", "width": 16, "value": "09000000000000000000000000000000", "hex": "09000000000000000000000000000000"},
         {"offset": 161, "field": "deadline_ms", "width": 4, "value": 1000, "hex": "e8030000"},
-        {"offset": 165, "field": "typed_payload", "width": 12, "value": {"tag": 1, "amount": 4, "expected_gained": 0}, "hex": "010000000400000000000000"}
+        {"offset": 165, "field": "typed_payload", "width": 8, "value": {"tag": 1, "amount": 4}, "hex": "0100000004000000"}
       ]
     },
     {
@@ -125,22 +125,22 @@
       "family": "command",
       "operation": 2,
       "response": false,
-      "size": 177,
-      "sha256": "af8b3b3694c7a83b308b8b82b6031175a911d938dfeaf88fa2abe7a9d7e388fd",
+      "size": 173,
+      "sha256": "f2bc3802067763a681d5331a90ee9628a29a79d0b9ecf060806ef748bc823100",
       "expect": {"admission": "refused"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
         {"offset": 6, "field": "operation", "width": 2, "value": 2, "hex": "0200"},
-        {"offset": 8, "field": "payload_length", "width": 4, "value": 145, "hex": "91000000"},
+        {"offset": 8, "field": "payload_length", "width": 4, "value": 141, "hex": "8d000000"},
         {"offset": 12, "field": "result", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "command_id": "fixture", "command_type": 18, "revision": 1}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626207006669787475726512000100"},
+        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "command_id": "fixture", "command_type": 18, "revision": 2}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626207006669787475726512000200"},
         {"offset": 145, "field": "save_binding", "width": 16, "value": "09000000000000000000000000000000", "hex": "09000000000000000000000000000000"},
         {"offset": 161, "field": "deadline_ms", "width": 4, "value": 1000, "hex": "e8030000"},
-        {"offset": 165, "field": "typed_payload", "width": 12, "value": {"tag": 1, "amount": 3, "expected_gained": 0}, "hex": "010000000300000000000000"}
+        {"offset": 165, "field": "typed_payload", "width": 8, "value": {"tag": 1, "amount": 3}, "hex": "0100000003000000"}
       ]
     },
     {
@@ -149,22 +149,22 @@
       "family": "command",
       "operation": 2,
       "response": false,
-      "size": 177,
-      "sha256": "f9eac35ad9ddfa02cb1664ef62b148923643820959b78166fafc46d5edc6d63f",
+      "size": 173,
+      "sha256": "03f9031122567abd2bba45224fee3fe9f4bc974637bdcde0dddbc65df44e3b8d",
       "expect": {"admission": "refused"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
         {"offset": 6, "field": "operation", "width": 2, "value": 2, "hex": "0200"},
-        {"offset": 8, "field": "payload_length", "width": 4, "value": 145, "hex": "91000000"},
+        {"offset": 8, "field": "payload_length", "width": 4, "value": 141, "hex": "8d000000"},
         {"offset": 12, "field": "result", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100"},
+        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000200"},
         {"offset": 145, "field": "save_binding", "width": 16, "value": "08000000000000000000000000000000", "hex": "08000000000000000000000000000000"},
         {"offset": 161, "field": "deadline_ms", "width": 4, "value": 1000, "hex": "e8030000"},
-        {"offset": 165, "field": "typed_payload", "width": 12, "value": {"tag": 1, "amount": 3, "expected_gained": 0}, "hex": "010000000300000000000000"}
+        {"offset": 165, "field": "typed_payload", "width": 8, "value": {"tag": 1, "amount": 3}, "hex": "0100000003000000"}
       ]
     },
     {
@@ -173,22 +173,22 @@
       "family": "command",
       "operation": 2,
       "response": false,
-      "size": 177,
-      "sha256": "d19f988f2f2b5c9cb4f1992f6e16c3a10328b767db01c9cb238e98faf6f4c9bb",
+      "size": 173,
+      "sha256": "da8e5c9223f8fbad75ae0d1800247b8ce59ef1d97bdb803862be6505afaa9684",
       "expect": {"revision": "unsupported"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
         {"offset": 4, "field": "version", "width": 2, "value": 2, "hex": "0200"},
         {"offset": 6, "field": "operation", "width": 2, "value": 2, "hex": "0200"},
-        {"offset": 8, "field": "payload_length", "width": 4, "value": 145, "hex": "91000000"},
+        {"offset": 8, "field": "payload_length", "width": 4, "value": 141, "hex": "8d000000"},
         {"offset": 12, "field": "result", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 99}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512006300"},
+        {"offset": 32, "field": "submission_identity", "width": 113, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100"},
         {"offset": 145, "field": "save_binding", "width": 16, "value": "09000000000000000000000000000000", "hex": "09000000000000000000000000000000"},
         {"offset": 161, "field": "deadline_ms", "width": 4, "value": 1000, "hex": "e8030000"},
-        {"offset": 165, "field": "typed_payload", "width": 12, "value": {"tag": 1, "amount": 3, "expected_gained": 0}, "hex": "010000000300000000000000"}
+        {"offset": 165, "field": "typed_payload", "width": 8, "value": {"tag": 1, "amount": 3}, "hex": "0100000003000000"}
       ]
     },
     {
@@ -198,7 +198,7 @@
       "operation": 3,
       "response": false,
       "size": 177,
-      "sha256": "06386fc06fdc500ed2b118ec745683a056ec77b6904fe1aa5c967d299f7bec69",
+      "sha256": "5561f320e52e19ebe0b3062fdf16d5e09ddfdce5021ae865b51a2ce5f1bf2c06",
       "expect": {},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -209,7 +209,7 @@
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}
+        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}
       ]
     },
     {
@@ -219,7 +219,7 @@
       "operation": 3,
       "response": true,
       "size": 653,
-      "sha256": "18be8f68da4d3bcf6388b2b9fd42aa7f237f6b105cc6abfd50eb614128aa156d",
+      "sha256": "6341fcfa428010147b0910689be3dfc01f04ab89c2ad93602f4f6498ffcd1a7f",
       "expect": {"progress": 0, "execution": 0, "effect": 0, "retention": 0, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -231,7 +231,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 0, "execution": 0, "effect": 0, "retention": 0, "terminal_token": "05000000000000000000000000000000"}, "hex": "0000000000000000000000000000000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 1, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "01000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000000000000000000000000000000000000000000000000000000000000000000000820000000000000000000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -245,7 +245,7 @@
       "operation": 3,
       "response": false,
       "size": 177,
-      "sha256": "06386fc06fdc500ed2b118ec745683a056ec77b6904fe1aa5c967d299f7bec69",
+      "sha256": "5561f320e52e19ebe0b3062fdf16d5e09ddfdce5021ae865b51a2ce5f1bf2c06",
       "expect": {},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -256,7 +256,7 @@
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}
+        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}
       ]
     },
     {
@@ -266,7 +266,7 @@
       "operation": 3,
       "response": true,
       "size": 1194,
-      "sha256": "29c8d35fb98a88cb217ce20219f86501accfd2d520e19ffa2a9f0f3298b4e14d",
+      "sha256": "558c7d66206a79bd2c10a969dbefece0b8318b33b24e5a5fcac208e987e46f1e",
       "expect": {"progress": 2, "execution": 1, "effect": 1, "retention": 0, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -278,7 +278,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 2, "execution": 1, "effect": 1, "retention": 0, "terminal_token": "05000000000000000000000000000000"}, "hex": "0200000001000000010000000000000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 3, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "03000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000006e000000000000006e000000000000006e000000000000007800000000000000820000000000000011000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -292,7 +292,7 @@
       "operation": 4,
       "response": false,
       "size": 177,
-      "sha256": "02801c02974d661e2c26b4fc20bed138101349d39c31507a7406ca3cbcc6116b",
+      "sha256": "d405e0950777b9dafb78a65f95e0c0662d22183fab0681deb3708b64770f2488",
       "expect": {},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -303,7 +303,7 @@
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}
+        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}
       ]
     },
     {
@@ -313,7 +313,7 @@
       "operation": 4,
       "response": true,
       "size": 653,
-      "sha256": "cd17b1e6039d32646b4622fc670f4c71297a82fbcbfcf900f3bf9451aa3da476",
+      "sha256": "50c4cab4e7aa61a81c0cf5c3ed937ec4fe3027d3d530d154fa8adeb31e98daa9",
       "expect": {"progress": 2, "execution": 0, "effect": 0, "retention": 0, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -325,7 +325,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 2, "execution": 0, "effect": 0, "retention": 0, "terminal_token": "05000000000000000000000000000000"}, "hex": "0200000000000000000000000000000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 6, "reason": 0, "cancel_requested": 1, "retrieved": 1, "request_id": 1}, "hex": "06000000000000000100000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000000000000000000000000000000000000000000000000000007800000000000000820000000000000000000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -339,7 +339,7 @@
       "operation": 4,
       "response": false,
       "size": 177,
-      "sha256": "02801c02974d661e2c26b4fc20bed138101349d39c31507a7406ca3cbcc6116b",
+      "sha256": "d405e0950777b9dafb78a65f95e0c0662d22183fab0681deb3708b64770f2488",
       "expect": {},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -350,7 +350,7 @@
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}
+        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}
       ]
     },
     {
@@ -360,7 +360,7 @@
       "operation": 4,
       "response": true,
       "size": 653,
-      "sha256": "cac1d09e955327e5841ca064894ea6fdaab8939c544da571640d9867de775a7c",
+      "sha256": "0e79637daff2bfb274d1dbc07d5d52e46d42b3b86bd1c54b455f608081fbcce7",
       "expect": {"progress": 1, "execution": 1, "effect": 4, "retention": 0, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -372,7 +372,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 1, "execution": 1, "effect": 4, "retention": 0, "terminal_token": "05000000000000000000000000000000"}, "hex": "0100000001000000040000000000000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 2, "reason": 0, "cancel_requested": 1, "retrieved": 1, "request_id": 1}, "hex": "02000000000000000100000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000006e000000000000006e000000000000006e000000000000000000000000000000820000000000000011000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -386,7 +386,7 @@
       "operation": 5,
       "response": false,
       "size": 193,
-      "sha256": "26f432b9eed0073bd91c3a5f3b8637112660c3a175dc2452bcde77d8873c546f",
+      "sha256": "2dc5c4254ccae3cbce6dbcc11e3baed492213db683ebe11b9a9aadde6ae4b341",
       "expect": {},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -397,7 +397,7 @@
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 177, "field": "terminal_token", "width": 16, "value": "05000000000000000000000000000000", "hex": "05000000000000000000000000000000"}
       ]
     },
@@ -408,7 +408,7 @@
       "operation": 5,
       "response": false,
       "size": 193,
-      "sha256": "26f432b9eed0073bd91c3a5f3b8637112660c3a175dc2452bcde77d8873c546f",
+      "sha256": "2dc5c4254ccae3cbce6dbcc11e3baed492213db683ebe11b9a9aadde6ae4b341",
       "expect": {},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -419,7 +419,7 @@
         {"offset": 16, "field": "correlation_id", "width": 8, "value": 1, "hex": "0100000000000000"},
         {"offset": 24, "field": "flags", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
-        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 32, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 177, "field": "terminal_token", "width": 16, "value": "05000000000000000000000000000000", "hex": "05000000000000000000000000000000"}
       ]
     },
@@ -430,7 +430,7 @@
       "operation": 5,
       "response": true,
       "size": 653,
-      "sha256": "23c48920adc0d4885472f69d34b889ec996dacf7d4fcaa0e56c452634b1f5ae4",
+      "sha256": "323a9616a205161db125b485afbd7ca1dec6629ba5a54f80432887dfa7e57f11",
       "expect": {"progress": 2, "execution": 1, "effect": 1, "retention": 1, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -442,7 +442,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 2, "execution": 1, "effect": 1, "retention": 1, "terminal_token": "05000000000000000000000000000000"}, "hex": "0200000001000000010000000100000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 3, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "03000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000006e000000000000006e000000000000006e000000000000007800000000000000820000000000000011000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -456,7 +456,7 @@
       "operation": 5,
       "response": true,
       "size": 653,
-      "sha256": "23c48920adc0d4885472f69d34b889ec996dacf7d4fcaa0e56c452634b1f5ae4",
+      "sha256": "323a9616a205161db125b485afbd7ca1dec6629ba5a54f80432887dfa7e57f11",
       "expect": {"progress": 2, "execution": 1, "effect": 1, "retention": 1, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -468,7 +468,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 2, "execution": 1, "effect": 1, "retention": 1, "terminal_token": "05000000000000000000000000000000"}, "hex": "0200000001000000010000000100000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 3, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "03000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000006e000000000000006e000000000000006e000000000000007800000000000000820000000000000011000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -482,7 +482,7 @@
       "operation": 3,
       "response": true,
       "size": 653,
-      "sha256": "ce62fb8f8851ab27f47822ac277edb1e73c87b3b681cc715b6add453636b6e2d",
+      "sha256": "6c2714c03ea6466d062fdfb0878245eb5aff8af675336ab7b36a19a4077db996",
       "expect": {"progress": 2, "execution": 1, "effect": 1, "retention": 1, "error": 0, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -494,7 +494,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 2, "execution": 1, "effect": 1, "retention": 1, "terminal_token": "05000000000000000000000000000000"}, "hex": "0200000001000000010000000100000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 3, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "03000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000006e000000000000006e000000000000006e000000000000007800000000000000820000000000000011000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -508,7 +508,7 @@
       "operation": 3,
       "response": true,
       "size": 653,
-      "sha256": "694932ca45d18cb54014daebc76843525e814b132817bdc20e4f0baa16fe60af",
+      "sha256": "f8692f82f9b08c91d8fd86e9596bcffa1d865374f186f04b853e23084ae4d405",
       "expect": {"progress": 3, "execution": 2, "effect": 4, "retention": 2, "error": 8, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -520,7 +520,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "02000000000000000000000000000000", "hex": "02000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 3, "execution": 2, "effect": 4, "retention": 2, "terminal_token": "05000000000000000000000000000000"}, "hex": "0300000002000000040000000200000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 8, "hex": "08000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 0, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "00000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000000000000000000000000000000000000000000000000000000000000000000000820000000000000000000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
@@ -534,7 +534,7 @@
       "operation": 2,
       "response": true,
       "size": 653,
-      "sha256": "2d915f6e0dbed2d990bfc6810ab30ec6bee373bf726ef61376bdd69172abeddd",
+      "sha256": "2ca6cc58724fcf8d28a25d12345174e7c35bbcc7372c1b99eb9d8326d7c8f258",
       "expect": {"progress": 3, "execution": 0, "effect": 0, "retention": 0, "error": 1, "command_id": "fixture"},
       "fields": [
         {"offset": 0, "field": "magic", "width": 4, "value": 1346978643, "hex": "53434950"},
@@ -546,7 +546,7 @@
         {"offset": 24, "field": "flags", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 28, "field": "reserved", "width": 4, "value": 0, "hex": "00000000"},
         {"offset": 32, "field": "actual_instance", "width": 16, "value": "01000000000000000000000000000000", "hex": "01000000000000000000000000000000"},
-        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 1, "fingerprint": "db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"}, "hex": "070000000d000000000000000100000000000000000000000000000001000000000000006161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616107006669787475726512000100db60d248abdad063cd4a18c164943001c993ee1437fc403f817fe62c9f741b33"},
+        {"offset": 48, "field": "command_reference", "width": 145, "value": {"scope": {"pid": 7, "process_created": 13, "instance": "01000000000000000000000000000000", "generation": 1}, "namespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "command_id": "fixture", "command_type": 18, "revision": 2, "fingerprint": "93f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"}, "hex": "070000000d00000000000000010000000000000000000000000000000100000000000000616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610700666978747572651200020093f8f8f371d3b00fbf217548a69449f99acc498f77f046764cd9ce8d8f1cda90"},
         {"offset": 193, "field": "dimensions", "width": 32, "value": {"progress": 3, "execution": 0, "effect": 0, "retention": 0, "terminal_token": "05000000000000000000000000000000"}, "hex": "0300000000000000000000000000000005000000000000000000000000000000"},
         {"offset": 225, "field": "command_error", "width": 4, "value": 1, "hex": "01000000"},
         {"offset": 229, "field": "execution", "width": 424, "value": {"state": 0, "reason": 0, "cancel_requested": 0, "retrieved": 1, "request_id": 1}, "hex": "00000000000000000000000001000000070000000d0000000000000001000000000000000000000000000000010000000000000001000000000000000100000000000000000000000000000064000000000000004c040000000000000000000000000000000000000000000000000000000000000000000000000000820000000000000000000000010000000100000002000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},

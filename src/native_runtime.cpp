@@ -177,9 +177,14 @@ bool matches_entry_scope(const Diagnostics::Slot& slot, const sc_native_scope& s
     return same_scope(expected, scope);
 }
 bool matches_binding(const Diagnostics::Slot& slot, const registry::LiveState& live) {
-    const auto* descriptor = registry::descriptor(static_cast<uint16_t>(slot.command_type), 1);
-    const bool bound = descriptor && generated::admission_policies[static_cast<size_t>(descriptor->admission)].save_binding == generated::BindingRule::exact;
-    return (!slot.identity && !slot.transient_read) || !bound || slot.save_binding == live.save_binding;
+    if (!slot.identity && !slot.transient_read) return true;
+    for (size_t i = 0; i < generated::descriptor_count; ++i) {
+        const auto& descriptor = generated::descriptors[i];
+        if (descriptor.id != static_cast<uint16_t>(slot.command_type)) continue;
+        const auto& policy = generated::admission_policies[static_cast<size_t>(descriptor.admission)];
+        return policy.save_binding != generated::BindingRule::exact || slot.save_binding == live.save_binding;
+    }
+    return false;
 }
 static bool checkpoint_flag(bool change, uintptr_t descriptor, uint8_t& flag) {
             bool known = false;

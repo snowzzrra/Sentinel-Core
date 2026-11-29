@@ -727,11 +727,7 @@
     {
       "name": "weapon_points_grant_payload",
       "fields": [
-        {"name": "amount", "type": "u32", "min": 1, "max": 117},
-        {"name": "expected_gained", "type": "u32", "max": 2147483647}
-      ],
-      "constraints": [
-        {"kind": "checked_arithmetic", "fields": ["amount", "expected_gained"], "max": 2147483647}
+        {"name": "amount", "type": "u32", "min": 1, "max": 117}
       ]
     },
     {
@@ -1492,7 +1488,7 @@
     {
       "id": 18,
       "name": "weapon_points",
-      "payload_revisions": [1],
+      "payload_revisions": [2],
       "operations": ["ack", "cancel", "query", "read", "submit"],
       "payload": {
         "tag_type": "u32",
@@ -1507,11 +1503,9 @@
       "execution": "native_frame",
       "evidence": "feature_result",
       "ack": "terminal_consumed",
-      "constraints": [
-        {"kind": "checked_arithmetic", "fields": ["amount", "expected_gained"], "max": 2147483647}
-      ],
+      "constraints": [],
       "revision_types": [
-        {"revision": 1, "payload_variants": ["weapon_points_observe_payload", "weapon_points_grant_payload"]}
+        {"revision": 2, "payload_variants": ["weapon_points_observe_payload", "weapon_points_grant_payload"]}
       ]
     },
     {
