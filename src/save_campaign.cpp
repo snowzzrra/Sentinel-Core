@@ -230,7 +230,7 @@ bool Campaign::begin_resume(const std::string& mission_destination,uint32_t stag
         state_.save_ready=false;
     }
     state_.source_checkpoint=state_.checkpoint;
-    load_data_=0; state_.source_verified=false; state_.parser_completed=false;
+    load_data_=0; state_.source_verified=false; state_.parser_completed=false; state_.loaded_difficulty=4;
     metadata_data_=0; metadata_verified_=false; catalog_hydrated_=false;
     mission_destination_=mission_destination;
     if (!mission_destination.empty()) { state_.native_subtype=variant; state_.stage_id=stage_id; }
@@ -628,7 +628,9 @@ bool Campaign::admit_generation(uint64_t generation,bool mission_launch,bool con
 bool Campaign::admit_resume_map(const std::string& map,bool continuing,uint32_t stage_id,uint32_t native_subtype) {
     if (!continuing && state_.resumed) {
         if (!state_.parser_completed) return reject("lifecycle_resume_parser_incomplete");
-        if (state_.loaded_difficulty!=options_.difficulty) return reject("lifecycle_resume_difficulty_mismatch");
+        // a mission chosen from the menu loads before the difficulty setter runs; map_end and checkpoint_ready still verify it
+        const bool difficulty_pending = !mission_destination_.empty() && state_.loaded_difficulty==4;
+        if (!difficulty_pending && state_.loaded_difficulty!=options_.difficulty) return reject("lifecycle_resume_difficulty_mismatch");
         if (map!=(mission_destination_.empty()?state_.map:mission_destination_)) return reject("lifecycle_resume_map_mismatch");
         if (state_.stage_id && (stage_id!=state_.stage_id || native_subtype!=state_.native_subtype))
             return reject("lifecycle_resume_stage_mismatch");
