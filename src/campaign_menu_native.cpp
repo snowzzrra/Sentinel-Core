@@ -857,7 +857,17 @@ void present_score_found(uintptr_t score) {
 void hud_score_init(uintptr_t score) {
     original_hud_score_init(score);
     save::session().btrace.record(save::BStage::hud_score_init,save::BStatus::entered, "hud_score_initialized",0,{},score);
-    __try { present_score_found(score); } __except(EXCEPTION_EXECUTE_HANDLER) {
+    __try {
+        constexpr uint32_t master_level_mode=1u<<18;
+        uintptr_t declaration=0;
+        uint32_t excluded_modes=0;
+        // the engine checks the score declaration before dispatching its draw callback
+        if (active() && read(score,0xc8,declaration) && declaration &&
+            read(declaration,0x10c,excluded_modes) && (excluded_modes&master_level_mode)) {
+            *reinterpret_cast<uint32_t*>(declaration+0x10c)=excluded_modes&~master_level_mode;
+        }
+        present_score_found(score);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
         save::session().btrace.record(save::BStage::hud_score_init,save::BStatus::blocked, "hud_score_init_fault",0,{},score);
     }
 }
