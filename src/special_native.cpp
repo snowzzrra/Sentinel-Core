@@ -567,7 +567,7 @@ bool key_name(unsigned vk, char (&name)[16]) {
 }
 
 // clone native sprites under their live swf parent, without copying objects
-uintptr_t clone(uintptr_t source, uintptr_t parent, const char* name, bool& created) {
+uintptr_t clone(uintptr_t source, uintptr_t parent, const char* name, bool& created, bool from_symbol = false) {
     if (const auto found = child(parent, name)) return found;
     if (!source || !parent) return 0;
     const auto source_parent = *reinterpret_cast<uintptr_t*>(source + 0x40);
@@ -577,7 +577,7 @@ uintptr_t clone(uintptr_t source, uintptr_t parent, const char* name, bool& crea
     uintptr_t result = 0;
     __try {
         swf.string_set(&native_name, name);
-        if (source_parent == parent) result = swf.duplicate(source, &native_name);
+        if (source_parent == parent && !from_symbol) result = swf.duplicate(source, &native_name);
         else {
             const auto entry = swf.entry(source_parent, *reinterpret_cast<int32_t*>(source + 0x48));
             if (entry && *reinterpret_cast<uintptr_t*>(entry + 0x30) == source) {
@@ -645,7 +645,7 @@ struct ProjectionFrame {
     };
     bool active_cached{}, active_icon_visual{}, active_movie{}, active_position_valid{}, active_stage_forward{};
     bool arrow_origins{}, arrow_ready{}, arrow_visual{}, created{}, flame_visual{}, graphics_applied{}, donor_visual{};
-    bool arrow_fallback{}, toggle_fallback_ready{};
+    bool arrow_origin_only{};
     bool known{}, native_arrow_visual{}, native_backer_visual{}, native_layout{}, new_refill{}, refill_frame_changed{};
     bool refill_offsets{}, refill_visual{}, source_cached{}, source_icon_visual{}, switch_available{}, visible_plate{};
     uintptr_t active_icon{}, active_root{}, ammo_donor{}, ammo_glyph{}, arrow_geometry{}, arrow_source{};
@@ -659,11 +659,11 @@ struct ProjectionFrame {
     Point special_target{}, toggle_key_target{}, toggle_target{};
     int32_t ammo_icon_path_hash{};
     Rect arrow_bounds{}, backer_bounds{}, donor_bounds{}, flame_icon_bounds{}, glyph_bounds{};
-    Rect intended_refill_bounds{}, refill_plate_bounds{}, source_icon_bounds{}, fallback_icon{};
+    Rect intended_refill_bounds{}, refill_plate_bounds{}, source_icon_bounds{};
     MaterialAttempt attempt{};
     const char *bind_failure{}, *switch_failure{};
     float glyph_scale{}, icon_baseline_y{}, keycap_baseline_y{}, native_gap{}, render_row_slope{}, special_x{};
-    float switch_width{}, keycap_row_slope{}, refill_key_width{};
+    float switch_width{}, keycap_row_slope{};
     const float* render_matrix{};
 
     bool fail_refill(const char* reason, uintptr_t detail) {
@@ -728,16 +728,14 @@ struct ProjectionFrame {
             return false;
         }
         Point visible_offset{};
-        Rect keycap_bounds{};
-        if (!bounds(kbm, parent, keycap_bounds) || !visual_offset(clip, kbm, parent, movie, visible_offset)) {
+        if (!visual_offset(clip, kbm, parent, movie, visible_offset)) {
             place(clip, visual_at);
             show(clip, true);
             swf.dirty(clip);
             bind_failure = "hud_keycap_geometry_pending";
             return false;
         }
-        const Point keycap_center = keycap_target(clip, visual_at, keycap_bounds);
-        if (!place_visual(clip, clip, parent, movie, keycap_center, visible_offset)) {
+        if (!place_visual(clip, clip, parent, movie, visual_at, visible_offset)) {
             show(clip, false);
             bind_failure = "hud_keycap_visual_bounds_missing";
             return false;
@@ -854,8 +852,18 @@ struct ProjectionFrame {
     }
     void create_switch_clip() {
         if (!switch_available || !arrow_source) return;
-        if (!special_arrow) special_arrow = clone(arrow_source, parent, "apSpecialSwitch", created);
+        if (!special_arrow) {
+            Rect rendered{};
+            special_arrow = clone(arrow_source, parent, "apSpecialSwitch", created, !raw_bounds(native_arrow, rendered));
+        }
         if (!special_arrow) return;
+        // a hidden equipment clip can have zero scale before its first render
+        Point local{};
+        const auto basis = from_space(arrow_source, parent, movie, {}, local, true) ? arrow_source : parent;
+        if (!match_linear(special_arrow, basis, parent, movie)) {
+            switch_failure = "switch_arrow_place_failed";
+            return;
+        }
         hold_frame(special_arrow, 1);
         if (const auto leaf = child(special_arrow, "arrow")) show(leaf, true);
         if (const auto leaf = child(special_arrow, "backer")) show(leaf, true);
@@ -913,6 +921,10 @@ struct ProjectionFrame {
         const auto flame_icon = child(flame_root, "icon");
         active_icon = child(active_root, "icon");
         native_arrow_visual = bounds(native_arrow, parent, arrow_bounds);
+        Rect raw{};
+        Point origin{};
+        arrow_origin_only = !native_arrow_visual && !raw_bounds(native_arrow, raw) && affine_to(native_arrow, parent, movie, {}, origin);
+        if (arrow_origin_only) arrow_bounds = {origin, origin};
         native_backer_visual = bounds(native_backer, parent, backer_bounds);
         source_icon_visual = bounds(source_icon, parent, source_icon_bounds);
         const auto flame_plate = child(flame_root, "background");
@@ -950,8 +962,8 @@ struct ProjectionFrame {
         special_target = {special_x, flame_center.y - (special_x - flame_center.x) * render_row_slope};
     }
     bool native_layout_ready() {
-        return native_arrow_visual && flame_visual && active_stage_forward && source_cached &&
-               source_icon_visual && std::isfinite(special_x) && switch_width > 0;
+        return ((native_arrow_visual && switch_width > 0) || arrow_origin_only) && flame_visual && active_stage_forward &&
+               source_cached && source_icon_visual && std::isfinite(special_x);
     }
     void measure_refill() {
         refill_plate = child(refill_geometry, "background");
@@ -975,7 +987,8 @@ struct ProjectionFrame {
         refill_visual_target = {refill_x, refill_baseline.y + (refill_x - refill_baseline.x) * render_row_slope};
         native_layout = native_layout_ready();
         refill_visual = refill_offsets && (visible_plate || source_icon_visual) && std::isfinite(native_gap) && native_gap > 0;
-        arrow_visual = native_layout && visual_offset(arrow_geometry, native_arrow, parent, movie, arrow_offset);
+        arrow_visual = native_layout && (arrow_origin_only ? key_offset(native_arrow, arrow_geometry, movie, arrow_offset)
+                                                           : visual_offset(arrow_geometry, native_arrow, parent, movie, arrow_offset));
     }
     const char* active_geometry_failure() {
         if (!active_root) return "switch_active_special_root_missing";
@@ -992,18 +1005,12 @@ struct ProjectionFrame {
         return nullptr;
     }
     void find_switch_failure() {
-        switch_failure = nullptr;
-        arrow_fallback = false;
-        if (switch_available) {
-            if (!arrow_source) switch_failure = "switch_source_missing";
-            else if (!native_arrow) switch_failure = "switch_arrow_leaf_missing";
-            else if (!native_arrow_visual) {
-                Rect raw{};
-                // without other equipment the native arrow is never drawn; anchor the toggle on the special icon instead
-                if (raw_bounds(native_arrow, raw)) switch_failure = "switch_arrow_stage_transform_failed";
-                else arrow_fallback = true;
-            } else switch_failure = active_geometry_failure();
-        }
+        if (!switch_available || switch_failure) return;
+        if (!arrow_source) switch_failure = "switch_source_missing";
+        else if (!special_arrow) switch_failure = "switch_clone_failed";
+        else if (!native_arrow) switch_failure = "switch_arrow_leaf_missing";
+        else if (!native_arrow_visual && !arrow_origin_only) switch_failure = "switch_arrow_stage_transform_failed";
+        else switch_failure = active_geometry_failure();
     }
     void move_special_position(NativePosition* saved) {
         const auto root = saved == &(*active_position) ? active_root : inactive_root;
@@ -1028,21 +1035,8 @@ struct ProjectionFrame {
         }
     }
     void place_arrow() {
-        if (!switch_available || switch_failure || arrow_fallback) return;
-        if (!special_arrow) special_arrow = clone(arrow_source, parent, "apSpecialSwitch", created);
-        if (!special_arrow) {
-            switch_failure = "switch_clone_failed";
-            return;
-        }
-        hold_frame(special_arrow, 1);
-        if (const auto backer = child(special_arrow, "backer")) show(backer, true);
-        if (const auto cta = child(special_arrow, "cta")) show(cta, false);
-        if (const auto cta = child(child(special_arrow, "icon"), "cta")) show(cta, false);
-        if (const auto leaf = child(special_arrow, "arrow")) show(leaf, true);
-        else switch_failure = "switch_arrow_leaf_missing";
-        if (!switch_failure && !match_linear(special_arrow, arrow_source, parent, movie)) switch_failure = "switch_arrow_place_failed";
-        if (!switch_failure && !place_visual(special_arrow, arrow_source, parent, movie, toggle_target, arrow_offset))
-            switch_failure = "switch_arrow_place_failed";
+        if (!switch_available || switch_failure) return;
+        place(special_arrow, {toggle_target.x - arrow_offset.x, toggle_target.y - arrow_offset.y});
         move_specials();
         if (!switch_failure) {
             show(special_arrow, true);
@@ -1299,34 +1293,12 @@ struct ProjectionFrame {
         keycap_baseline_y = donor_center.y;
         refill_key_target = {refill_anchor.x, keycap_baseline_y + (donor_center.x - refill_anchor.x) * keycap_row_slope};
         toggle_key_target = {toggle_target.x, keycap_baseline_y + (donor_center.x - toggle_target.x) * keycap_row_slope};
-        toggle_fallback_ready = arrow_fallback && bounds(active_icon, parent, fallback_icon);
         bind_failure = nullptr;
         return true;
     }
-    Point keycap_target(uintptr_t clip, Point target, const Rect& keycap) {
-        if (!toggle_fallback_ready) return target;
-        const auto width = keycap.br.x - keycap.tl.x;
-        if (clip == refill_bind) {
-            refill_key_width = width;
-            return target;
-        }
-        const auto& icon = fallback_icon;
-        float icon_x = (icon.br.x + flame_icon_bounds.tl.x) * 0.5f;
-        if (!flame_visual || flame_icon_bounds.tl.x <= icon.br.x) {
-            const float clearance = width * 0.5f + native_gap;
-            const float ammo = refill_key_target.x;
-            icon_x = ammo >= center(icon).x ? std::min(icon.tl.x, ammo - refill_key_width * 0.5f) - clearance
-                                            : std::max(icon.br.x, ammo + refill_key_width * 0.5f) + clearance;
-        }
-        toggle_key_target = {icon_x, keycap_baseline_y + (center(donor_bounds).x - icon_x) * keycap_row_slope};
-        hud_trace.record(save::BStage::profile_prepare, save::BStatus::succeeded, "switch_arrow_fallback", epoch,
-                         {{"selected", owner.selected}, {"owns_crucible", owner.owns_crucible}, {"owns_hammer", owner.owns_hammer},
-                          {"toggle_x", trace_point({icon_x, 0})}}, element);
-        return toggle_key_target;
-    }
     bool apply_keycaps() {
         const auto ammo_key = keys & 0xff;
-        const auto toggle_key = arrow_ready || toggle_fallback_ready ? (keys >> 8) & 0xff : 0;
+        const auto toggle_key = arrow_ready ? (keys >> 8) & 0xff : 0;
         if (!bind_key(refill_bind, "apAmmoRefillBind", ammo_key, refill_key_target, "ammo_keycap_missing", "ammo_text_failed") ||
             !bind_key(special_bind, "apSpecialToggleBind", toggle_key, toggle_key_target, "toggle_keycap_missing", "toggle_text_failed")) {
             hud_trace.record(save::BStage::profile_prepare, save::BStatus::refused, bind_failure ? bind_failure : "hud_native_keycap_bind_failed", epoch,
