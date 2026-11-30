@@ -54,7 +54,7 @@ NativeRequest currencies(const Payload& decoded, const submission& input, uint32
     auto out = request<::sc_currency_request>(input, static_cast<uint32_t>(payload.index()));
     std::visit([&](const auto& value) { out.currency = value.currency; }, payload);
     if (const auto* value = std::get_if<currencies_grant_payload>(&payload)) {
-        out.amount = value->amount;
+        out.amount = value->amount; out.expected_gained = value->expected_gained;
     }
     return out;
 }
