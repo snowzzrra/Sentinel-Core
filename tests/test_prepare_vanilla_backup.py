@@ -18,8 +18,7 @@ spec.loader.exec_module(protection)
 @unittest.skipUnless(os.name == "nt", "Windows exclusive-handle contract")
 class ProtectionTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="sentinel-vanilla-fixture-",
-                                               dir=Path(__file__).resolve().parents[1] / ".tmp")
+        self.temp = tempfile.TemporaryDirectory(prefix="sentinel-vanilla-fixture-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.steam = self.root / "steam" / "userdata" / "12345" / "782330"

@@ -73,11 +73,11 @@ jobs:
         if errorlevel 1 exit /b 1
         "%SC_CMAKE%\ctest.exe" --test-dir build --output-on-failure --timeout 180
         if errorlevel 1 exit /b 1
-        if not exist ".tmp" mkdir ".tmp"
-        set "TMP=%CD%\.tmp"
-        set "TEMP=%CD%\.tmp"
-        set "LOCALAPPDATA=%CD%\.tmp"
-        python -B -m pytest tests -q --basetemp .tmp/python-tests -p no:cacheprovider
+        set "TMP=%RUNNER_TEMP%\sc-python"
+        if not exist "%TMP%" mkdir "%TMP%"
+        set "TEMP=%TMP%"
+        set "LOCALAPPDATA=%TMP%"
+        python -B -m pytest tests -q --basetemp "%TMP%\python-tests" -p no:cacheprovider
         if errorlevel 1 exit /b 1
     - name: Qualify release distribution
       if: inputs.version != ''
