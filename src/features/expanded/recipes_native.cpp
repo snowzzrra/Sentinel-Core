@@ -169,6 +169,12 @@ void recipe_creation_failed(RecipeCreation& creation, const char* function, unsi
         set_recipe_fault(function, line, reason, creation.key.c_str(), creation.actor, creation.selecting_manager);
         return;
     }
+    if (creation.recipe && creation.recipe->definition.maximum_emissions &&
+        std::string_view("igtmaspb").find(creation.recipe->definition.family) != std::string_view::npos) {
+        recipe_state.cancel(creation.key);
+        commands::enemy_spawn_trace("request_failed", found->second.request.origin.c_str(), "", reason, 0, creation.key.c_str());
+        return;
+    }
     commands::diagnostic_trace("AP_RECIPE_RETRY function=%s reason=%s request=%.160s origin=%s parent=%llx component=%llx ordinal=%llu emitted=%llu reserved=%u map=%s stamp=%llu",
         function, reason, creation.key.c_str(), found->second.request.origin.c_str(), creation.selecting_manager,
         creation.summon_component, creation.emission.ordinal, found->second.emitted,
@@ -1106,25 +1112,49 @@ uint64_t create_special_recipe(uintptr_t manager, std::string_view origin, std::
     return invoke_recipe_creation(&creation, manager, 0, 0, 0, false, admission);
 }
 
-bool recipe_landing_pose(RecipeCreation& creation, float* pose) {
-    if (!creation.active_point || creation.restoring) return false;
-    char point[512], marker[64];
-    if (!read_definition_name(creation.active_point, point)) return false;
+static uintptr_t landing_target(RecipeCreation& creation, uintptr_t world, uintptr_t marker) {
+    std::string name;
+    if (!native_text(marker + 0xbe0, name, 191)) {
+        recipe_creation_failed(creation, __func__, __LINE__, "source_name_unreadable");
+        return 0;
+    }
+    const auto target = find_entity(world, name.c_str());
+    if (!target) recipe_creation_failed(creation, __func__, __LINE__, "source_missing");
+    return target;
+}
+
+static uintptr_t recipe_landing_target(RecipeCreation& creation, uint64_t token, RecipeLanding& landing) {
+    char marker[64];
+    const auto world = *reinterpret_cast<const uintptr_t*>(world_global);
+    const auto physical = creation.limits.physical;
+    if (physical && physical != creation.recipe->definition.logical_mask) {
+        sprintf_s(marker, "ap_v070_landing_%016llx_%016llx", token, physical);
+        if (const auto destination = find_entity(world, marker)) {
+            landing = RecipeLanding::destination;
+            return landing_target(creation, world, destination);
+        }
+        landing = RecipeLanding::entry;
+    }
+    sprintf_s(marker, "ap_v070_landing_%016llx", token);
+    const auto helper = find_entity(world, marker);
+    if (!helper) return 0;
+    return landing == RecipeLanding::entry ? creation.active_point : landing_target(creation, world, helper);
+}
+
+RecipeLanding recipe_landing_pose(RecipeCreation& creation, float* pose) {
+    if (!creation.active_point || creation.restoring) return RecipeLanding::native;
+    char point[512];
+    if (!read_definition_name(creation.active_point, point)) return RecipeLanding::native;
     const auto name = std::string_view(point).rfind("ap_v070_source_", 0) == 0 ?
         std::string_view(creation.recipe->definition.source) : std::string_view(point);
-    sprintf_s(marker, "ap_v070_landing_%016llx", functional_token(name));
-    const auto world = *reinterpret_cast<const uintptr_t*>(world_global);
-    const auto helper = find_entity(world, marker);
-    if (!helper) return false;
-    std::string target_name;
-    if (!native_text(helper + 0xbe0, target_name, 191)) { recipe_creation_failed(creation, __func__, __LINE__, "source_name_unreadable"); return false; }
-    const auto target = find_entity(world, target_name.c_str());
-    if (!target) { recipe_creation_failed(creation, __func__, __LINE__, "source_missing"); return false; }
+    auto landing = RecipeLanding::helper;
+    const auto target = recipe_landing_target(creation, functional_token(name), landing);
+    if (!target) return RecipeLanding::native;
     std::memcpy(pose, reinterpret_cast<const void*>(target + 0x74), 12 * sizeof(float));
     if (!std::all_of(pose, pose + 12, [](float value) { return std::isfinite(value); })) {
-        recipe_creation_failed(creation, __func__, __LINE__, "source_pose_invalid"); return false;
+        recipe_creation_failed(creation, __func__, __LINE__, "source_pose_invalid"); return RecipeLanding::native;
     }
-    return true;
+    return landing;
 }
 
 static const char* fallback_rejection(uintptr_t manager, const NativeRecipe& recipe) {
@@ -1256,6 +1286,19 @@ static bool open_recipe_worker(uintptr_t worker, bool maintenance, const NativeR
     if (!quantity) recipe_state.complete_empty(found->second);
     return true;
 }
+static bool bind_recipe_worker(uintptr_t worker, bool maintenance, const std::string& key) {
+    const auto& progress = recipe_state.requests().at(key);
+    if (progress.closed) {
+        *reinterpret_cast<int32_t*>(worker + (maintenance ? 0x90 : 0xa8)) = 0;
+        *reinterpret_cast<uint8_t*>(worker + (maintenance ? 0xcc : 0xb9)) = 1;
+    } else if (recipe_state.parent_pending(progress.request.parent_actor)) {
+        trace_spawn_refusal(*reinterpret_cast<const uintptr_t*>(worker + 0x40), progress.request.origin, "parent_pending");
+        return false;
+    }
+    worker_recipe = &key;
+    return true;
+}
+
 bool prepare_recipe_worker(uintptr_t worker, bool maintenance, bool& marked) {
     const auto alias = *reinterpret_cast<const uintptr_t*>(worker + (maintenance ? 0xd8 : 0xc8));
     std::string origin;
@@ -1276,11 +1319,7 @@ bool prepare_recipe_worker(uintptr_t worker, bool maintenance, bool& marked) {
     if (found == worker_recipes.end()) {
         if (!open_recipe_worker(worker, maintenance, recipe->second, found)) return false;
     }
-    if (recipe_state.parent_pending(recipe_state.requests().at(found->second).request.parent_actor)) {
-        trace_spawn_refusal(*reinterpret_cast<const uintptr_t*>(worker + 0x40), origin, "parent_pending"); return false;
-    }
-    worker_recipe = &found->second;
-    return true;
+    return bind_recipe_worker(worker, maintenance, found->second);
 }
 
 void invoke_recipe_worker(uintptr_t worker, bool maintenance, const std::string* previous, bool marked, std::unique_lock<std::recursive_mutex>& admission) {

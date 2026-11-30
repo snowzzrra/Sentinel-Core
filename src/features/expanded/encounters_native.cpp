@@ -39,7 +39,7 @@ bool pending_autonomous_emissions();
 std::optional<bool> pending_summon_matches(const ComponentSummons& component, const SummonRequest& pending,
                                           std::string_view owner, uint64_t mask, std::string_view label);
 uint64_t consumer_emitted(uintptr_t command, const std::string& key, const RecipeProgress& progress);
-bool synchronous_remainders(uintptr_t command, std::vector<SynchronousRemainder>& result);
+bool synchronous_remainders(uintptr_t command, std::vector<SynchronousRemainder>& result, bool remaining = false);
 bool remaining_remainders(uintptr_t command, std::vector<RecipeCredit>& total, std::vector<RecipeCredit>& living, bool& tracked);
 bool health_remainders(uintptr_t command, std::vector<RecipeHealth>& health);
 bool remaining_inputs(uintptr_t command, std::vector<RecipeCredit>& total, std::vector<RecipeCredit>& living,
@@ -378,21 +378,21 @@ uint64_t consumer_emitted(uintptr_t command, const std::string& key, const Recip
     return progress.emitted;
 }
 
-static void worker_remainders(uintptr_t command, const char* owner, uint64_t mask, const std::string& label, std::set<std::string>& counted, std::vector<SynchronousRemainder>& result) {
-    for (const auto& [worker, key] : worker_recipes) {
-        (void)worker;
-        const auto found = recipe_state.requests().find(key);
-        if (found == recipe_state.requests().end()) continue;
-        const auto& progress = found->second;
-        const auto& request = progress.request;
-        const auto recipe = native_recipes.find(request.origin);
-        if (recipe == native_recipes.end() || std::string_view("igaspb").find(recipe->second.definition.family) == std::string_view::npos ||
-            progress.closed || request.maximum_emissions <= progress.emitted || !request.physical_units ||
-            request.owner != owner || !(request.logical_mask & mask) || (!label.empty() && request.label != label) ||
-            !counted.insert(key).second) continue;
-        const auto emitted = consumer_emitted(command, key, progress);
-        if (emitted < request.maximum_emissions) result.push_back({&recipe->second, &progress, emitted});
-    }
+static void manager_remainder(uintptr_t command, const char* owner, uint64_t mask, const std::string& label,
+                              std::set<std::string>& counted, std::vector<SynchronousRemainder>& result,
+                              const std::string& key, bool remaining) {
+    const auto found = recipe_state.requests().find(key);
+    if (found == recipe_state.requests().end()) return;
+    const auto& progress = found->second;
+    const auto& request = progress.request;
+    if (progress.closed || request.maximum_emissions <= progress.emitted || !request.physical_units ||
+        request.owner != owner || !(request.logical_mask & mask) || (!label.empty() && request.label != label)) return;
+    const auto recipe = native_recipes.find(request.origin);
+    if (recipe == native_recipes.end()) return;
+    if (!remaining && std::string_view("igaspb").find(recipe->second.definition.family) == std::string_view::npos) return;
+    if (!counted.insert(key).second) return;
+    const auto emitted = consumer_emitted(command, key, progress);
+    if (emitted < request.maximum_emissions) result.push_back({&recipe->second, &progress, emitted});
 }
 static bool pending_producer_remainders(uintptr_t command, const char* owner, uint64_t mask, const std::string& label, std::set<std::string>& counted, std::vector<SynchronousRemainder>& result, const ComponentSummons& pending, bool direct) {
     for (const auto& request : pending.requests) {
@@ -437,15 +437,26 @@ static bool checkpoint_child_remainders(const char* owner, uint64_t mask, const 
     }
     return true;
 }
-bool synchronous_remainders(uintptr_t command, std::vector<SynchronousRemainder>& result) {
-    if (worker_recipes.empty() && !pending_autonomous_emissions()) return true;
+static void manager_remainders(uintptr_t command, uintptr_t manager, const char* owner, uint64_t mask, const std::string& label,
+                               std::set<std::string>& counted, std::vector<SynchronousRemainder>& result, bool remaining) {
+    if (remaining && recipe_fault.load()) return;
+    for (const auto& worker : worker_recipes)
+        manager_remainder(command, owner, mask, label, counted, result, worker.second, remaining);
+    if (!remaining) return;
+    auto it = pending_recipes.lower_bound({manager, {}});
+    for (; it != pending_recipes.end() && it->first.first == manager; ++it)
+        manager_remainder(command, owner, mask, label, counted, result, it->second, true);
+}
+
+bool synchronous_remainders(uintptr_t command, std::vector<SynchronousRemainder>& result, bool remaining) {
+    if (worker_recipes.empty() && (!remaining || pending_recipes.empty()) && !pending_autonomous_emissions()) return true;
     const auto manager = remaining_manager(command);
     char owner[512]; std::string label;
     if (!manager || !read_definition_name(manager, owner) || !native_text(command + 0x58, label, 1024)) return false;
     auto mask = *reinterpret_cast<const uint64_t*>(command + 0x88);
     if (mask & (uint64_t{1} << 44)) mask = encounter_ai_mask;
     std::set<std::string> counted;
-    worker_remainders(command, owner, mask, label, counted, result);
+    manager_remainders(command, manager, owner, mask, label, counted, result, remaining);
     if (!producer_remainders(command, owner, mask, label, counted, result)) return false;
     if (pending_summon_checkpoint) {
         checkpoint_summon_remainders(owner, mask, label, counted, result);
@@ -456,7 +467,7 @@ bool synchronous_remainders(uintptr_t command, std::vector<SynchronousRemainder>
 
 bool remaining_remainders(uintptr_t command, std::vector<RecipeCredit>& total, std::vector<RecipeCredit>& living, bool& tracked) {
     std::vector<SynchronousRemainder> remainders;
-    if (!synchronous_remainders(command, remainders)) return false;
+    const bool complete = synchronous_remainders(command, remainders, true);
     for (const auto& remainder : remainders) {
         const auto& request = remainder.progress->request;
         if (remainder.recovering) {
@@ -469,7 +480,7 @@ bool remaining_remainders(uintptr_t command, std::vector<RecipeCredit>& total, s
         const RecipeCredit credit{units, request.physical_units};
         total.push_back(credit); living.push_back(credit); tracked = true;
     }
-    return true;
+    return complete;
 }
 
 bool health_remainders(uintptr_t command, std::vector<RecipeHealth>& health) {
@@ -527,6 +538,7 @@ static void read_living_weights(uintptr_t records, int32_t count, const std::vec
 bool remaining_inputs(uintptr_t command, std::vector<RecipeCredit>& total, std::vector<RecipeCredit>& living,
                       std::vector<RemainingItem>& present, bool& tracked, bool& blocked, int32_t& threshold) {
     __try {
+        if (!remaining_remainders(command, total, living, tracked)) return false;
         const auto count = *reinterpret_cast<const int32_t*>(command + 0xb0);
         if (count < 0 || count > 100000) return false;
         threshold = *reinterpret_cast<const int32_t*>(command + 0xc0);
@@ -535,7 +547,6 @@ bool remaining_inputs(uintptr_t command, std::vector<RecipeCredit>& total, std::
         if (!read_remaining_weights(records, count, weights, present, total, tracked)) return false;
         weights = present;
         if (!count) remaining_weights.erase(command);
-        if (!remaining_remainders(command, total, living, tracked)) return false;
         if (!tracked || (threshold >= 0 && credit_at_most(total, threshold))) return true;
         const auto manager = remaining_manager(command);
         if (!manager) return false;
@@ -712,8 +723,14 @@ void trace_quantity_wait(uintptr_t command, char kind, uint64_t result) {
     commands::enemy_quantity_wait_trace(kind, owner, mask, target, count, (result & 0xff) != 0, fault);
 }
 
+static bool pending_empty_for_wait(uintptr_t command) {
+    return !recipe_fault.load() && !recipe_state.requests().empty() &&
+        empty_request_pending(remaining_manager(command), *reinterpret_cast<const uint64_t*>(command + 0x88), command + 0x58);
+}
+
 uint64_t remaining_result(uintptr_t command) {
     if (recovery_remaining_complete(command)) return 1;
+    if (pending_empty_for_wait(command)) return 0;
     std::vector<RecipeCredit> total, living;
     std::vector<RemainingItem> present;
     bool tracked = false, blocked = false; int32_t threshold = 0;
@@ -721,7 +738,6 @@ uint64_t remaining_result(uintptr_t command) {
         return tracked || pending_autonomous_emissions() ? 0 : original_remaining(command);
     if (threshold == 0 && remaining_encounter_heavy_safe(command)) return 0;
     if (!tracked) return original_remaining(command);
-    if (empty_request_pending(remaining_manager(command), *reinterpret_cast<const uint64_t*>(command + 0x88), command + 0x58)) return 0;
     if (threshold < 0) return 0;
     if (threshold == 0 && !blocked && optional_zombie_completion_safe(command)) return 1;
     return credit_at_most(total, threshold) || (!blocked && credit_at_most(living, threshold));

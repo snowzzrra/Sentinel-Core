@@ -99,27 +99,34 @@ static bool summon_failure(uintptr_t component, uintptr_t parent, const std::str
 
 NativeUnary original_show = nullptr, original_show_now = nullptr, original_hide = nullptr;
 
-static float actor_spawn_lift(const RecipeCreation& creation) {
+static float actor_spawn_lift(const RecipeCreation& creation, RecipeLanding placement) {
+    if (placement == RecipeLanding::entry || placement == RecipeLanding::destination) return 0.0f;
     const auto name = creation.body ? *reinterpret_cast<const char**>(creation.body + 8) : nullptr;
     return name && !creation.restoring ? spawn_lift(name) : 0.0f;
 }
+static uint32_t actor_spawn_state(uint32_t state, bool summoned, RecipeLanding placement) {
+    if (placement == RecipeLanding::destination) return 12;
+    return summoned && placement != RecipeLanding::entry ? physical_spawn_override(state) : state;
+}
+
 uintptr_t actor_factory_detour(uintptr_t info) {
     if (stopped.load(std::memory_order_acquire)) return original_actor_factory(info);
     const auto creation = recipe_creation;
     if (!creation || !creation->creating || actor_factory_active)
         return original_actor_factory(info);
-    const float lift = actor_spawn_lift(*creation);
     const bool summoned = creation->recipe->definition.family == 'u';
     float landing[12];
-    const bool relocated = recipe_landing_pose(*creation, landing);
-    if (recipe_fault.load()) return 0;
+    const auto placement = recipe_landing_pose(*creation, landing);
+    if (creation->failed || recipe_fault.load()) return 0;
+    const bool relocated = placement != RecipeLanding::native;
+    const float lift = actor_spawn_lift(*creation, placement);
     if (!summoned && !lift && !relocated) return original_actor_factory(info);
     const auto override_state = *reinterpret_cast<const uint32_t*>(info + 0x70);
     float pose[12]; std::memcpy(pose, reinterpret_cast<const void*>(info + 0x40), sizeof(pose));
     uintptr_t actor = 0;
     __try {
         actor_factory_active = true;
-        if (summoned) *reinterpret_cast<uint32_t*>(info + 0x70) = physical_spawn_override(override_state);
+        *reinterpret_cast<uint32_t*>(info + 0x70) = actor_spawn_state(override_state, summoned, placement);
         if (relocated) std::memcpy(reinterpret_cast<void*>(info + 0x40), landing, sizeof(landing));
         *reinterpret_cast<float*>(info + 0x48) += lift;
         actor = original_actor_factory(info);

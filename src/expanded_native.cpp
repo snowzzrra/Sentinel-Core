@@ -4,16 +4,21 @@
 namespace sentinel::expanded::detail {
 struct ObserveCosts {
     uint64_t calls=0,total=0,maximum=0,slow=0,wait=0,wait_max=0,sync=0,sync_max=0,scan=0,scan_max=0,next=0;
+    uint64_t prepare_max=0, reconcile_max=0;
 };
 extern ObserveCosts observe_costs;
 struct ObserveCost {
     CostClock::time_point start=CostClock::now();
     uint64_t wait=0,sync=0,scan=0;
+    uint64_t before_reconcile=0;
     uint64_t living=0;
     uintptr_t world=0;
     ~ObserveCost() {
         auto& value=observe_costs;
         const auto elapsed=elapsed_us(start);
+        const auto prepare_end=before_reconcile ? before_reconcile : elapsed;
+        value.reconcile_max=std::max(value.reconcile_max,elapsed-prepare_end);
+        value.prepare_max=std::max(value.prepare_max,prepare_end-wait-sync-scan);
         ++value.calls; value.total+=elapsed; value.maximum=std::max(value.maximum,elapsed);
         value.slow+=elapsed>=16000; value.wait+=wait; value.wait_max=std::max(value.wait_max,wait);
         value.sync+=sync; value.sync_max=std::max(value.sync_max,sync);
@@ -31,7 +36,8 @@ struct ObserveCost {
         save::session().btrace.record(save::BStage::enemy_runtime,save::BStatus::succeeded,"enemy_runtime_cost_us",0,
             {{"calls",value.calls},{"total_us",value.total},{"max_us",value.maximum},{"over_16ms",value.slow},
              {"lock_us",value.wait},{"lock_max_us",value.wait_max},{"sync_us",value.sync},{"sync_max_us",value.sync_max},
-             {"scan_us",value.scan},{"scan_max_us",value.scan_max}},world);
+             {"scan_us",value.scan},{"scan_max_us",value.scan_max},
+             {"prepare_max_us",value.prepare_max},{"reconcile_max_us",value.reconcile_max}},world);
     }
 };
 }
@@ -401,6 +407,7 @@ void observe(uintptr_t world) {
         const auto scanned=read_recipe_actors(world, actors, memberships, workers, owners,&cost.living);
         cost.scan=elapsed_us(scan_start);
         if (!scanned) { set_recipe_fault(__func__, __LINE__, "actors_unreadable"); return; }
+        cost.before_reconcile=elapsed_us(cost.start);
         observe_actor_diagnostics(actors);
         retire_recipe_workers(workers, owners);
         retire_summon_components(actors);

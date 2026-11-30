@@ -155,23 +155,41 @@ static void publish_context_fields(sc_context_snapshot& s, const Frame& second,
     s.sample_reason = state_error.reason ? state_error.reason : map_error.reason;
 }
 
-static void observe_context_pair(engine::Memory& memory, const engine::Binding& b, sc_context_snapshot& s,
-                                 HANDLE stop, uint32_t budget_ms, Evidence& measured, const Clock& clock) {
+static void verify_frame_state(engine::Memory& memory, const engine::Binding& b, const Frame& first,
+                               engine::ReadResult& state_error, engine::ReadResult& map_error) {
+    if (state_error.reason) return;
+    State current{};
+    state_error = read(memory, b.root, b.descriptor->state_offset, current);
+    if (!state_error.reason && (current.value != first.state.value || current.changed_ms != first.state.changed_ms))
+        state_error.reason = SC_REASON_TRANSITION;
+    if (state_error.reason) map_error = state_error;
+}
+
+static void observe_context(engine::Memory& memory, const engine::Binding& b, sc_context_snapshot& s,
+                            HANDLE stop, uint32_t budget_ms, Evidence& measured, const Clock& clock, uintptr_t bound_frame_map) {
     int64_t begin = 0;
     const bool started = clock.frequency > 0 && clock.counter(begin);
-    const auto first = frame(memory, b), second = frame(memory, b);
-    auto state_error = first.state_result.reason ? first.state_result : second.state_result;
-    auto map_error = first.map_result.reason ? first.map_result : second.map_result;
-    if (!state_error.reason && !same_state(first, second)) state_error.reason = SC_REASON_TRANSITION;
-    if (!map_error.reason && !same_map(first, second)) map_error.reason = SC_REASON_TRANSITION;
+    const auto first = frame(memory, b);
+    auto state_error = first.state_result, map_error = first.map_result;
+    if (bound_frame_map) {
+        verify_frame_state(memory, b, first, state_error, map_error);
+        measured.bound_map_changed = !map_error.reason && first.map != bound_frame_map;
+        if (measured.bound_map_changed) map_error.reason = SC_REASON_TRANSITION;
+    } else {
+        const auto second = frame(memory, b);
+        if (!state_error.reason) state_error = second.state_result;
+        if (!map_error.reason) map_error = second.map_result;
+        if (!state_error.reason && !same_state(first, second)) state_error.reason = SC_REASON_TRANSITION;
+        if (!map_error.reason && !same_map(first, second)) map_error.reason = SC_REASON_TRANSITION;
+    }
     enforce_context_budget(clock, started, begin, budget_ms, measured, state_error, map_error);
     if (stop && WaitForSingleObject(stop, 0) != WAIT_TIMEOUT)
         state_error.reason = map_error.reason = SC_REASON_CANCELLED;
-    publish_context_fields(s, second, state_error, map_error);
+    publish_context_fields(s, first, state_error, map_error);
 }
 
 sc_context_snapshot sample(engine::Memory& memory, const engine::Binding& b, uint64_t sequence, HANDLE stop,
-                           uint32_t budget_ms, Evidence* evidence, const Clock* supplied_clock) {
+                           uint32_t budget_ms, Evidence* evidence, const Clock* supplied_clock, uintptr_t bound_frame_map) {
     const auto& clock = supplied_clock ? *supplied_clock : observation_clock();
     Evidence measured{};
     const auto start = clock.uptime(); measured.started_at_ms = start;
@@ -187,7 +205,7 @@ sc_context_snapshot sample(engine::Memory& memory, const engine::Binding& b, uin
     if (!reason) s.layout_revision = 1;
     if (stop && WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) reason = SC_REASON_CANCELLED;
     if (!reason) {
-        observe_context_pair(memory, b, s, stop, budget_ms, measured, clock);
+        observe_context(memory, b, s, stop, budget_ms, measured, clock, bound_frame_map);
     } else {
         measured.state = measured.map = {reason, 0};
         invalidate_map(s.current_map, reason);

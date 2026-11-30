@@ -19,6 +19,7 @@
 #include "fast_travel.h"
 #include "save_session.h"
 #include "context_observer.h"
+#include "save_collector.h"
 #include "MinHook.h"
 #include "engine/hooks/hook_set.h"
 #include <intrin.h>
@@ -251,20 +252,29 @@ void end_event(bool change, bool success, bool abnormal, save::CampaignTransitio
     }
     if (!--event_depth) event_thread.store(0, std::memory_order_release);
 }
-static uintptr_t tick_player_safely(uintptr_t fn, uintptr_t active_map, uint64_t generation) {
+template<class Verify>
+static bool tick_player_special(const char* id, uintptr_t player, uint64_t generation, const Verify& current) {
+    if (!special::admitted(id)) { special::poll_input(0, false); return true; }
+    if (!current()) return false;
+    special::bind_run_state_if_needed(player, generation);
+    if (!current()) return false;
+    special::poll_input(player, true);
+    return true;
+}
+
+template<class Verify>
+static uintptr_t tick_player_safely(uintptr_t fn, uintptr_t active_map, uint64_t generation, const Verify& current) {
     uintptr_t player=0;
     __try {
         player = reinterpret_cast<uintptr_t(*)(uintptr_t, uint32_t)>(fn)(active_map, 0);
         if (player) {
+            if (!current()) return 0;
             const auto& id = save::session().namespace_id();
             if (runes::admitted(id.c_str())) runes::bind_run_state_if_needed(player);
-            if (special::admitted(id.c_str())) {
-                special::bind_run_state_if_needed(player, generation);
-                special::poll_input(player, true);
-            } else special::poll_input(0, false);
+            if (!tick_player_special(id.c_str(), player, generation, current)) return 0;
         }
         const auto& id = save::session().namespace_id();
-        if (deathlink::admitted(id.c_str())) deathlink::tick_native();
+        if (deathlink::admitted(id.c_str()) && current()) deathlink::tick_native();
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return player;
 }
@@ -496,7 +506,7 @@ void reconcile_automap(uintptr_t map,const char* map_name,uint64_t generation) {
 struct FrameCost {
     std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last=start;
-    std::array<uint64_t,6> parts{};
+    std::array<uint64_t,9> parts{};
     void mark(size_t index) {
         const auto now=std::chrono::steady_clock::now();
         parts[index]=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-last).count());
@@ -504,7 +514,7 @@ struct FrameCost {
     }
     ~FrameCost() {
         static uint64_t calls=0,total=0,maximum=0,slow=0,next=0;
-        static std::array<uint64_t,6> sums{},maxima{};
+        static std::array<uint64_t,9> sums{},maxima{};
         for (size_t i=0;i<parts.size();++i) { sums[i]+=parts[i]; maxima[i]=std::max(maxima[i],parts[i]); }
         const auto us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count());
@@ -518,7 +528,8 @@ struct FrameCost {
             {{"calls",calls},{"context_us",sums[0]},{"player_us",sums[1]},{"travel_us",sums[2]},
              {"automap_us",sums[3]},{"combat_us",sums[4]},{"arsenal_us",sums[5]},
              {"context_max_us",maxima[0]},{"player_max_us",maxima[1]},{"travel_max_us",maxima[2]},
-             {"automap_max_us",maxima[3]},{"combat_max_us",maxima[4]},{"arsenal_max_us",maxima[5]}});
+             {"automap_max_us",maxima[3]},{"combat_max_us",maxima[4]},{"arsenal_max_us",maxima[5]},
+             {"claim_max_us",maxima[6]},{"sample_max_us",maxima[7]},{"binding_max_us",maxima[8]}});
     }
 };
 void observe_mission_access(uint32_t why, uintptr_t player, bool recovery_pending, uint64_t stamp,
@@ -542,7 +553,7 @@ static void check_frame_stamp(uint64_t before, uint32_t& why, sc_diagnostic_deta
     if (!why && (epoch.load(std::memory_order_acquire) != before || fault.load(std::memory_order_acquire)))
         reject_frame(why, detail, fault.load() ? fault.load() : SC_NATIVE_EVENT_GAP, SC_STAGE_EVENT_STAMP);
 }
-static void observe_frame_context(engine::LocalMemory& memory, sc_context_snapshot& facts, sc_diagnostic_detail& detail, sc_diagnostic_result& result, uint32_t& why, uint8_t& pending_after) {
+static void observe_frame_context(engine::LocalMemory& memory, sc_context_snapshot& facts, sc_diagnostic_detail& detail, sc_diagnostic_result& result, uint32_t& why, uint8_t& pending_after, uintptr_t frame_map) {
                 engine::ReadResult after_read{};
                 context::Evidence measured{};
                 detail.observation_attempted = 1;
@@ -550,7 +561,7 @@ static void observe_frame_context(engine::LocalMemory& memory, sc_context_snapsh
                 if (fixture_active) { facts = fixture.observe(measured); pending_after = fixture.pending(); }
                 else
     #endif
-                { facts = context::sample(memory, binding, status.callback_sequence, nullptr, context::native_budget_ms, &measured);
+                { facts = context::sample(memory, binding, status.callback_sequence, nullptr, context::native_budget_ms, &measured, nullptr, frame_map);
                   after_read = memory.copy(binding.root + 0xb8, &pending_after, sizeof(pending_after)); }
                 detail.observation_started_at_ms = measured.started_at_ms;
                 detail.observation_elapsed_ns = measured.elapsed_ns; detail.observation_budget_ns = measured.budget_ns;
@@ -571,6 +582,10 @@ static void observe_frame_context(engine::LocalMemory& memory, sc_context_snapsh
                          {"budget_ns", detail.observation_budget_ns}, {"timing_valid", detail.timing_valid},
                          {"state_reason", detail.state_reason}, {"map_reason", detail.map_reason}});
                 }
+                else if (measured.bound_map_changed) {
+                    invalidate(SC_NATIVE_EVENT_GAP);
+                    reject_frame(why, detail, SC_NATIVE_EVENT_GAP, SC_STAGE_MAP_BINDING);
+                }
                 else if (facts.current_map.validity != SC_OBSERVATION_OBSERVED ||
                          facts.fields[SC_CONTEXT_GAME_STATE].validity != SC_OBSERVATION_OBSERVED ||
                          facts.fields[SC_CONTEXT_GAME_STATE].value != SC_GAME_IN_GAME)
@@ -580,7 +595,7 @@ static void observe_frame_context(engine::LocalMemory& memory, sc_context_snapsh
                     facts.fields[SC_CONTEXT_GAME_STATE].validity == SC_OBSERVATION_OBSERVED &&
                     facts.fields[SC_CONTEXT_GAME_STATE].value == SC_GAME_IN_GAME;
 }
-static void read_frame_context(engine::LocalMemory& memory, sc_context_snapshot& facts, sc_diagnostic_detail& detail, sc_diagnostic_result& result, uint32_t& why) {
+static void read_frame_context(engine::LocalMemory& memory, sc_context_snapshot& facts, sc_diagnostic_detail& detail, sc_diagnostic_result& result, uint32_t& why, uintptr_t frame_map) {
     uint8_t pending = 1, pending_after = 1;
         if (!why) {
             engine::ReadResult pending_read{};
@@ -594,7 +609,7 @@ static void read_frame_context(engine::LocalMemory& memory, sc_context_snapshot&
             detail.pending_before_error = pending_read.error;
             if (pending_read.reason || pending) reject_frame(why, detail, pending_read.reason ? SC_NATIVE_READ_FAILED : SC_NATIVE_TRANSITION, SC_STAGE_PENDING_BEFORE);
             else {
-                observe_frame_context(memory, facts, detail, result, why, pending_after);
+                observe_frame_context(memory, facts, detail, result, why, pending_after, frame_map);
             }
         }
 }
@@ -720,17 +735,54 @@ static void execute_frame_slot(Diagnostics::Slot* slot, const sc_native_scope& s
     Diagnostics::finish(*slot, result, detail);
 }
 
+static bool live_map_matches(uintptr_t map, const sc_context_map& expected) {
+    const auto& layout = *binding.descriptor;
+    if (*reinterpret_cast<const uintptr_t*>(binding.root + layout.map_offset) != map ||
+        *reinterpret_cast<const uintptr_t*>(binding.root) != binding.image.base + layout.root_vtable ||
+        *reinterpret_cast<const uintptr_t*>(map) != binding.image.base + layout.map_vtable) return false;
+    const auto& name = *reinterpret_cast<const save::NativeString*>(map + layout.name_offset);
+    return name.length == static_cast<int32_t>(expected.length) && (name.capacity_flags & 0x3fffffff) > expected.length &&
+        name.data && std::memcmp(name.data, expected.bytes, expected.length + 1) == 0;
+}
+static void verify_frame_scope(uint64_t stamp, uintptr_t map, const sc_context_snapshot& facts, uint32_t& why, sc_diagnostic_detail& detail) {
+    check_frame_stamp(stamp, why, detail);
+    if (why) return;
+#ifdef SC_NATIVE_TESTING
+    if (fixture_active) {
+        if (fixture.pending()) reject_frame(why, detail, SC_NATIVE_TRANSITION, SC_STAGE_PENDING_AFTER);
+        else if (fixture.map() != map) {
+            invalidate(SC_NATIVE_EVENT_GAP);
+            reject_frame(why, detail, SC_NATIVE_EVENT_GAP, SC_STAGE_MAP_BINDING);
+        }
+        return;
+    }
+#endif
+    // the owner thread rechecks volatile fields after callbacks that can start a load
+    __try {
+        const auto root = binding.root;
+        const auto state = reinterpret_cast<const volatile uint32_t*>(root + binding.descriptor->state_offset);
+        if (*reinterpret_cast<const volatile uint8_t*>(root + 0xb8) || state[0] != SC_GAME_IN_GAME ||
+            state[1] != facts.fields[SC_CONTEXT_STATE_CHANGED_MS].value)
+            reject_frame(why, detail, SC_NATIVE_TRANSITION, SC_STAGE_FRESH_CONTEXT);
+        else if (!live_map_matches(map, facts.current_map)) {
+            invalidate(SC_NATIVE_EVENT_GAP);
+            reject_frame(why, detail, SC_NATIVE_EVENT_GAP, SC_STAGE_MAP_BINDING);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { reject_frame(why, detail, SC_NATIVE_READ_FAILED, SC_STAGE_FRESH_CONTEXT); }
+}
+
 static void reconcile_frame_world(FrameCost& cost, uintptr_t expected_map_address, const sc_context_snapshot& facts, const sc_native_scope& scope, uintptr_t player, uint64_t before, uint32_t& why, sc_diagnostic_detail& detail) {
     cost.mark(1);
     if (!why) reconcile_fast_travel(expected_map_address,facts.current_map.bytes,scope.lifecycle_generation,player);
-    check_frame_stamp(before, why, detail);
+    verify_frame_scope(before, expected_map_address, facts, why, detail);
     cost.mark(2);
     if (!why) reconcile_automap(expected_map_address, facts.current_map.bytes, scope.lifecycle_generation);
     cost.mark(3);
 }
-static void reconcile_frame_inventory(FrameCost& cost, uint32_t why, uintptr_t player, uintptr_t expected_map_address, const sc_context_snapshot& facts, const sc_native_scope& scope) {
+static void reconcile_frame_inventory(FrameCost& cost, uint32_t& why, uintptr_t player, uintptr_t expected_map_address, const sc_context_snapshot& facts, const sc_native_scope& scope, uint64_t stamp, sc_diagnostic_detail& detail) {
     cost.mark(4);
     if (!why && player) repair_crystal_first_contact(expected_map_address,facts.current_map.bytes,player);
+    verify_frame_scope(stamp, expected_map_address, facts, why, detail);
     if (!why && player) arsenal::tick_masteries(scope.lifecycle_generation, player);
     cost.mark(5);
 }
@@ -740,6 +792,25 @@ static void tick_native_console() {
     #endif
         commands::console_tick(epoch.load(std::memory_order_acquire));
 }
+static void finish_frame_recovery(bool pending, bool gameplay, uintptr_t player, uint64_t stamp, uintptr_t map,
+                                  const sc_native_scope& scope, const sc_context_snapshot& facts, uint32_t& why, sc_diagnostic_detail& detail) {
+    const bool admitted = !why && gameplay;
+    observe_frame_recovery(pending, admitted, stamp, map, player, scope, facts);
+    verify_frame_scope(stamp, map, facts, why, detail);
+    commands::manual_tick(why ? 0 : player, stamp, []() { return epoch.load(std::memory_order_acquire); },
+                          pending && (!admitted || !why));
+}
+
+static void refresh_slot_context(Diagnostics::Slot* slot, uint64_t stamp, engine::LocalMemory& memory, uintptr_t map, const sc_context_map& name,
+                                 sc_context_snapshot& facts, sc_diagnostic_detail& detail, sc_diagnostic_result& result, uint32_t& why) {
+    if (!slot || why) return;
+    if (slot->transient_read || slot->is<sc_diagnostic_request>())
+        verify_frame_scope(stamp, map, facts, why, detail);
+    else
+        read_frame_context(memory, facts, detail, result, why, 0);
+    validate_frame_binding(map, name, facts, why, detail);
+}
+
 void post_frame() {
     if (!accepting.load(std::memory_order_acquire) || fault.load(std::memory_order_acquire)) return;
     if (owner_thread() != GetCurrentThreadId()) { invalidate(SC_NATIVE_WRONG_THREAD); return; }
@@ -748,7 +819,11 @@ void post_frame() {
     deathlink::expire_pending(GetTickCount64());
     // Missing this diagnostic opportunity is harmless; unlike a lifecycle event,
     // it need not be fabricated or become a gap when IPC briefly holds the lock.
-    if (!TryAcquireSRWLockExclusive(&lock)) { diagnostics.note_claim_contention(); return; }
+    if (!TryAcquireSRWLockExclusive(&lock)) {
+        diagnostics.note_claim_contention();
+        cost.mark(6); cost.parts[0] = cost.parts[6];
+        return;
+    }
     ++status.callback_sequence; status.callback_at_ms = GetTickCount64();
     status.callback_thread_id = GetCurrentThreadId(); status.native_owner_thread_id = status.callback_thread_id;
     auto* slot = diagnostics.claim(status.callback_at_ms);
@@ -770,24 +845,32 @@ void post_frame() {
     result.site_revision = 1; result.phase = 1; result.lifecycle = life;
     engine::LocalMemory memory;
     sc_context_snapshot facts{};
-    read_frame_context(memory, facts, detail, result, why);
-    check_frame_stamp(before, why, detail);
+    cost.mark(6);
+    read_frame_context(memory, facts, detail, result, why, expected_map_address);
+    cost.mark(7);
+    verify_frame_scope(before, expected_map_address, facts, why, detail);
     validate_frame_binding(expected_map_address, expected_map_name, facts, why, detail);
     // autonomous work uses the same fresh native admission as ipc, even with zero diagnostic slots. a diagnostic query is never its actuator
-    cost.mark(0);
-    const auto player=!why ? tick_player_safely(binding.image.base + 0x69af70, expected_map_address, scope.lifecycle_generation) : 0;
+    cost.mark(8);
+    cost.parts[0] = cost.parts[6] + cost.parts[7] + cost.parts[8];
+    const auto current = [&] {
+        verify_frame_scope(before, expected_map_address, facts, why, detail);
+        return !why;
+    };
+    const auto player=!why ? tick_player_safely(binding.image.base + 0x69af70, expected_map_address, scope.lifecycle_generation, current) : 0;
     if (!player && owner_thread() == GetCurrentThreadId()) special::poll_input(0, false);
-    // player natives may call back into a lifecycle hook before returning
-    check_frame_stamp(before, why, detail);
+    verify_frame_scope(before, expected_map_address, facts, why, detail);
     reconcile_frame_world(cost, expected_map_address, facts, scope, player, before, why, detail);
+    verify_frame_scope(before, expected_map_address, facts, why, detail);
     const bool recovery_pending = recovery::queue().has_pending();
-    bool recovery_gameplay = false;
-    recovery_gameplay = frame_recovery_gameplay(recovery_pending, why, player, facts);
+    const bool recovery_gameplay = frame_recovery_gameplay(recovery_pending, why, player, facts);
     observe_frame_combat(why, player, recovery_gameplay, scope, before, expected_map_address, facts);
-    reconcile_frame_inventory(cost, why, player, expected_map_address, facts, scope);
-    observe_frame_recovery(recovery_pending, recovery_gameplay, before, expected_map_address, player, scope, facts);
-    commands::manual_tick(why ? 0 : player, before, []() { return epoch.load(std::memory_order_acquire); }, recovery_pending);
+    verify_frame_scope(before, expected_map_address, facts, why, detail);
+    reconcile_frame_inventory(cost, why, player, expected_map_address, facts, scope, before, detail);
+    verify_frame_scope(before, expected_map_address, facts, why, detail);
+    finish_frame_recovery(recovery_pending, recovery_gameplay, player, before, expected_map_address, scope, facts, why, detail);
     observe_mission_access(why, player, recovery_pending, before, scope, facts);
+    refresh_slot_context(slot, before, memory, expected_map_address, expected_map_name, facts, detail, result, why);
     execute_frame_slot(slot, scope, before, why, detail, result, player, facts);
 }
 void frame_detour(uintptr_t self, void* hook_caller = nullptr) {

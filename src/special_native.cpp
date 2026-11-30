@@ -659,11 +659,11 @@ struct ProjectionFrame {
     Point special_target{}, toggle_key_target{}, toggle_target{};
     int32_t ammo_icon_path_hash{};
     Rect arrow_bounds{}, backer_bounds{}, donor_bounds{}, flame_icon_bounds{}, glyph_bounds{};
-    Rect intended_refill_bounds{}, refill_plate_bounds{}, source_icon_bounds{};
+    Rect intended_refill_bounds{}, refill_plate_bounds{}, source_icon_bounds{}, fallback_icon{};
     MaterialAttempt attempt{};
     const char *bind_failure{}, *switch_failure{};
     float glyph_scale{}, icon_baseline_y{}, keycap_baseline_y{}, native_gap{}, render_row_slope{}, special_x{};
-    float switch_width{};
+    float switch_width{}, keycap_row_slope{}, refill_key_width{};
     const float* render_matrix{};
 
     bool fail_refill(const char* reason, uintptr_t detail) {
@@ -736,7 +736,7 @@ struct ProjectionFrame {
             bind_failure = "hud_keycap_geometry_pending";
             return false;
         }
-        const Point keycap_center = visual_at;
+        const Point keycap_center = keycap_target(clip, visual_at, keycap_bounds);
         if (!place_visual(clip, clip, parent, movie, keycap_center, visible_offset)) {
             show(clip, false);
             bind_failure = "hud_keycap_visual_bounds_missing";
@@ -1295,26 +1295,34 @@ struct ProjectionFrame {
             refuse("hud_keycap_stage_transform_failed", element, parent, epoch);
             return false;
         }
-        const float keycap_row_slope = keycap_stage[3] / keycap_stage[1];
+        keycap_row_slope = keycap_stage[3] / keycap_stage[1];
         keycap_baseline_y = donor_center.y;
         refill_key_target = {refill_anchor.x, keycap_baseline_y + (donor_center.x - refill_anchor.x) * keycap_row_slope};
         toggle_key_target = {toggle_target.x, keycap_baseline_y + (donor_center.x - toggle_target.x) * keycap_row_slope};
-        measure_fallback_toggle(donor_center, keycap_row_slope);
+        toggle_fallback_ready = arrow_fallback && bounds(active_icon, parent, fallback_icon);
         bind_failure = nullptr;
         return true;
     }
-    void measure_fallback_toggle(Point donor_center, float keycap_row_slope) {
-        toggle_fallback_ready = false;
-        Rect icon{};
-        if (!arrow_fallback || !bounds(active_icon, parent, icon)) return;
-        // the toggle sits in the gap the native arrow uses, between the special weapon and the flame belch
-        const bool gap = flame_visual && flame_icon_bounds.tl.x > icon.br.x;
-        const float icon_x = gap ? (icon.br.x + flame_icon_bounds.tl.x) * 0.5f : center(icon).x;
-        toggle_key_target = {icon_x, keycap_baseline_y + (donor_center.x - icon_x) * keycap_row_slope};
-        toggle_fallback_ready = true;
+    Point keycap_target(uintptr_t clip, Point target, const Rect& keycap) {
+        if (!toggle_fallback_ready) return target;
+        const auto width = keycap.br.x - keycap.tl.x;
+        if (clip == refill_bind) {
+            refill_key_width = width;
+            return target;
+        }
+        const auto& icon = fallback_icon;
+        float icon_x = (icon.br.x + flame_icon_bounds.tl.x) * 0.5f;
+        if (!flame_visual || flame_icon_bounds.tl.x <= icon.br.x) {
+            const float clearance = width * 0.5f + native_gap;
+            const float ammo = refill_key_target.x;
+            icon_x = ammo >= center(icon).x ? std::min(icon.tl.x, ammo - refill_key_width * 0.5f) - clearance
+                                            : std::max(icon.br.x, ammo + refill_key_width * 0.5f) + clearance;
+        }
+        toggle_key_target = {icon_x, keycap_baseline_y + (center(donor_bounds).x - icon_x) * keycap_row_slope};
         hud_trace.record(save::BStage::profile_prepare, save::BStatus::succeeded, "switch_arrow_fallback", epoch,
                          {{"selected", owner.selected}, {"owns_crucible", owner.owns_crucible}, {"owns_hammer", owner.owns_hammer},
                           {"toggle_x", trace_point({icon_x, 0})}}, element);
+        return toggle_key_target;
     }
     bool apply_keycaps() {
         const auto ammo_key = keys & 0xff;

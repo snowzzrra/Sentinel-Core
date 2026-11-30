@@ -187,7 +187,8 @@ uint64_t invoke_point_available(uintptr_t point, uintptr_t group, uint8_t time, 
     float destination[12], original[12];
     const auto active_point = creation ? creation->active_point : 0;
     if (creation) creation->active_point = point;
-    const bool relocated = creation && recipe_landing_pose(*creation, destination);
+    const auto landing = creation ? recipe_landing_pose(*creation, destination) : RecipeLanding::native;
+    const bool relocated = landing == RecipeLanding::helper || landing == RecipeLanding::destination;
     if (creation) creation->active_point = active_point;
     if (creation && creation->failed) return 0;
     uint64_t result = 0;
@@ -290,6 +291,22 @@ bool recipe_arena_point(uintptr_t point) {
          std::string_view(name) == "ai_target_spawn_102");
 }
 
+static uint32_t landing_state(RecipeLanding landing, uint32_t state) {
+    if (landing == RecipeLanding::entry) return state;
+    if (landing == RecipeLanding::destination || (landing == RecipeLanding::helper && state != 9)) return 12;
+    return physical_spawn_override(state);
+}
+
+static void finish_recipe_landing(RecipeCreation* creation, uintptr_t actor, RecipeLanding landing, float* pose) {
+    creation->actor = actor;
+    if (landing == RecipeLanding::helper) {
+        const auto name = *reinterpret_cast<const char**>(creation->body + 8);
+        if (name) pose[2] += spawn_lift(name);
+    }
+    if (landing == RecipeLanding::helper || landing == RecipeLanding::destination) independent_pose(actor, pose);
+    initialize_physical_recipe(creation, actor);
+}
+
 uintptr_t recipe_factory(uintptr_t point, uintptr_t group) {
     if (!recipe_arena_point(point)) return 0;
     const auto creation = recipe_creation;
@@ -306,23 +323,14 @@ uintptr_t recipe_factory(uintptr_t point, uintptr_t group) {
         const auto body = functional_body(creation, group);
         if (!body) { recipe_creation_failed(*creation, __func__, __LINE__, "functional_body_missing"); return 0; }
         float destination[12];
-        const auto physical_state = recipe_landing_pose(*creation, destination) && creation->original.state != 9 ?
-            12u : physical_spawn_override(creation->original.state);
+        const auto landing = recipe_landing_pose(*creation, destination);
         if (creation->failed) return 0;
-        write_point_state(point, {body, 1, 0, 0, physical_state});
+        const auto animation = landing == RecipeLanding::entry ? creation->original.animation : 0;
+        write_point_state(point, {body, 1, 0, animation, landing_state(landing, creation->original.state)});
         creation->creating = creation->override_active = true;
         trace_recipe_spawn(*creation, body, point, 1);
         actor = original_point_factory(point, group);
-        if (actor) {
-            creation->actor = actor;
-            float landing[12];
-            if (recipe_landing_pose(*creation, landing)) {
-                const auto name=*reinterpret_cast<const char**>(creation->body+8);
-                landing[2]+=name ? spawn_lift(name) : 0.0f;
-                independent_pose(actor,landing);
-            }
-            initialize_physical_recipe(creation, actor);
-        }
+        if (actor) finish_recipe_landing(creation, actor, landing, destination);
         trace_recipe_spawn(*creation, body, point, actor ? 4 : 2);
     } __finally {
         creation->creating = false; creation->override_active = prepared;
