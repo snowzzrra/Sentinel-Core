@@ -1,5 +1,6 @@
 // Encounter recovery scans and execution.
 #include "expanded_internal.h"
+#include "../../automap_diagnostics.h"
 #include <new>
 
 namespace sentinel::expanded::detail {
@@ -512,6 +513,112 @@ bool drain_recovery_safe(recovery::Attempt& attempt, const recovery::Context& co
 
 namespace sentinel::expanded {
 using namespace detail;
+
+namespace {
+struct ManagerSample {
+    uintptr_t address{};
+    int cursor{};
+    unsigned progress{};
+    bool active{}, complete{};
+};
+struct RelaySample {
+    uint32_t id{};
+    uintptr_t armed{};
+    bool recorded{};
+};
+struct ArenaSurvey {
+    uint64_t generation{}, next_ms{};
+    unsigned manager_index{}, records{}, relay_index{}, relay_count{};
+    bool coverage{}, manager_fault{}, relay_fault{};
+    ManagerSample managers[256]{};
+    RelaySample relays[64]{};
+};
+ArenaSurvey arena_survey;
+
+void begin_arena_survey(const char* map, uint64_t generation) {
+    arena_survey = {};
+    arena_survey.generation = generation;
+    for (const auto& marker : native::automap_diag::automap_markers) {
+        if (!native::automap_diag::arena_id(marker.location) || std::strcmp(marker.map, map)) continue;
+        if (arena_survey.relay_count == std::size(arena_survey.relays)) break;
+        arena_survey.relays[arena_survey.relay_count++].id = marker.location;
+    }
+}
+
+const char* manager_edge(ManagerSample& prior, uintptr_t address, bool active, bool complete, int cursor) {
+    const bool first = prior.address != address;
+    if (first) prior = {};
+    const char* event = nullptr;
+    if (complete && !prior.complete) event = first ? "complete_first_seen" : "completed";
+    else if (active && !prior.active) event = first ? "active_first_seen" : "started";
+    else if (active && cursor != prior.cursor && prior.progress < 2) { ++prior.progress; event = "progress"; }
+    prior.address = address; prior.cursor = cursor; prior.active = active; prior.complete = complete;
+    return event;
+}
+
+void sample_manager(uintptr_t world, const char* map) {
+    if (arena_survey.records >= 160) return;
+    const auto count = *reinterpret_cast<const int32_t*>(world + 0x126660);
+    if (count <= 0 || count > 100000) return;
+    const auto limit = (std::min)(static_cast<unsigned>(count), static_cast<unsigned>(std::size(arena_survey.managers)));
+    if (!arena_survey.coverage) {
+        arena_survey.coverage = true;
+        startup_log::map_event(startup_log::MapEvent::encounter,
+            "AP_ENCOUNTER map=%s generation=%llu event=sampling managers=%d sampled_slots=%u catalog_relays=%u",
+            map, arena_survey.generation, count, limit, arena_survey.relay_count);
+    }
+    const auto index = arena_survey.manager_index++ % limit;
+    const auto data = *reinterpret_cast<const uintptr_t*>(world + 0x126658);
+    if (!data) return;
+    const auto manager = *reinterpret_cast<const uintptr_t*>(data + index * 0x20 + 8);
+    if (!manager) { arena_survey.managers[index] = {}; return; }
+    const auto cursor = *reinterpret_cast<const int32_t*>(manager + 0xda0);
+    const auto complete = *reinterpret_cast<const uint8_t*>(manager + 0xdb3) != 0;
+    const auto event = manager_edge(arena_survey.managers[index], manager, recovery_manager_active(manager), complete, cursor);
+    char name[512];
+    if (!event || !read_definition_name(manager, name)) return;
+    ++arena_survey.records;
+    startup_log::map_event(startup_log::MapEvent::encounter, "AP_ENCOUNTER map=%s generation=%llu manager=%.192s event=%s cursor=%d",
+        map, arena_survey.generation, name, event, cursor);
+}
+
+void sample_arena_relay(uintptr_t world, const char* map) {
+    if (!arena_survey.relay_count || !recovery_image) return;
+    auto& sample = arena_survey.relays[arena_survey.relay_index++ % arena_survey.relay_count];
+    if (sample.recorded) return;
+    char name[40];
+    std::snprintf(name, sizeof(name), "AP_CHECK_ARENA_%u", sample.id);
+    const auto relay = find_entity(world, name);
+    if (!relay || *reinterpret_cast<const uintptr_t*>(relay) != recovery_image + 0x2c39bf8) { sample.armed = 0; return; }
+    const auto count = *reinterpret_cast<const int32_t*>(relay + 0xb88);
+    if (count >= 0) { sample.armed = relay; return; }
+    startup_log::map_event(startup_log::MapEvent::relay, "AP_ARENA_RELAY map=%s generation=%llu relay=%s event=%s count=%d",
+        map, arena_survey.generation, name, sample.armed == relay ? "activated" : "spent_first_seen", count);
+    sample.recorded = true;
+}
+}
+
+void observe_encounters(uintptr_t world, const char* map, uint64_t generation) noexcept {
+    if (stopped.load(std::memory_order_acquire)) return;
+    if (generation != arena_survey.generation) begin_arena_survey(map, generation);
+    const auto now = GetTickCount64();
+    if (now < arena_survey.next_ms) return;
+    arena_survey.next_ms = now + 32;
+    __try {
+        if (!arena_survey.manager_fault) { sample_manager(world, map); sample_manager(world, map); }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        arena_survey.manager_fault = true;
+        startup_log::map_event(startup_log::MapEvent::encounter, "AP_ENCOUNTER map=%s generation=%llu event=sample_fault error=%lu",
+            map, generation, GetExceptionCode());
+    }
+    __try {
+        if (!arena_survey.relay_fault) sample_arena_relay(world, map);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        arena_survey.relay_fault = true;
+        startup_log::map_event(startup_log::MapEvent::relay, "AP_ARENA_RELAY map=%s generation=%llu event=sample_fault error=%lu",
+            map, generation, GetExceptionCode());
+    }
+}
 
 recovery::Context recovery_context(uintptr_t world, const char* map) {
     recovery::Context context;

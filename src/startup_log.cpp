@@ -15,6 +15,9 @@
 #include <windows.h>
 #include <string>
 #include <cstdio>
+#include <cstdarg>
+#include <deque>
+#include <algorithm>
 #include <stdexcept>
 namespace sentinel::startup_log {
 namespace {
@@ -62,6 +65,10 @@ DWORD history_error=0,latest_error=0;
 std::wstring latest_path,temporary_path,history_path;
 uint64_t exported_use_sequence = 0, use_export_lost = 0, history_rotations = 0;
 std::string last;
+struct MapRecord { uint64_t sequence; std::string text; };
+SRWLOCK map_guard = SRWLOCK_INIT;
+std::deque<MapRecord> map_records[3];
+uint64_t map_sequence = 0, latest_map_sequence = 0, history_map_sequence = 0;
 std::string quoted(const char* text) {
     std::string out="\"";
     for (const auto* p=reinterpret_cast<const unsigned char*>(text);*p;++p) {
@@ -70,6 +77,32 @@ std::string quoted(const char* text) {
         } else out+=static_cast<char>(*p);
     }
     return out+'"';
+}
+static const std::vector<MapRecord>& map_history(uint64_t& sequence) {
+    static uint64_t cached = 0;
+    static std::vector<MapRecord> records;
+    AcquireSRWLockShared(&map_guard);
+    sequence = map_sequence;
+    if (sequence == cached) { ReleaseSRWLockShared(&map_guard); return records; }
+    try {
+        records.clear();
+        for (const auto& group : map_records) records.insert(records.end(), group.begin(), group.end());
+    } catch (...) { ReleaseSRWLockShared(&map_guard); throw; }
+    ReleaseSRWLockShared(&map_guard);
+    std::sort(records.begin(), records.end(), [](const auto& a, const auto& b) { return a.sequence > b.sequence; });
+    cached = sequence;
+    return records;
+}
+static std::string with_map_history(const std::string& line, const std::vector<MapRecord>& records, uint64_t since) {
+    std::string field;
+    for (const auto& entry : records) {
+        if (entry.sequence <= since) break;
+        const auto item = quoted(entry.text.c_str());
+        if (line.size() + field.size() + item.size() + 32 > 131072) break;
+        field += (field.empty() ? "" : ",") + item;
+    }
+    if (field.empty()) return line;
+    return line.substr(0, line.size()-2) + ",\"map_diagnostics\":[" + field + "]}\n";
 }
 std::string profile_step(const save::ProfileStep& s) {
     return "{\"first_ms\":" + std::to_string(s.first_ms) + ",\"changed_ms\":" + std::to_string(s.changed_ms) +
@@ -255,6 +288,21 @@ uint32_t append_telemetry(const char* line, const wchar_t* suffix) noexcept {
     return error;
 }
 uint32_t darklord(const char* line) noexcept { return append_telemetry(line, L".darklord.log"); }
+void map_event(MapEvent type, const char* format, ...) noexcept {
+    char line[640]{};
+    va_list args; va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args); va_end(args);
+    constexpr size_t limits[]{24, 96, 32};
+    const auto index = static_cast<size_t>(type);
+    AcquireSRWLockExclusive(&map_guard);
+    try {
+        auto& records = map_records[index];
+        records.push_back({map_sequence + 1, "at_ms=" + std::to_string(GetTickCount64()) + " " + line});
+        ++map_sequence;
+        if (records.size() > limits[index]) records.pop_front();
+    } catch (...) {}
+    ReleaseSRWLockExclusive(&map_guard);
+}
 uint32_t recipe_fault(const char* line) noexcept { return append_telemetry(line, L".recipe.log"); }
 uint32_t encounter_recovery(const char* line) noexcept { return append_telemetry(line, L".recovery.log"); }
 static void append_history_snapshot(const std::string& line, const std::string& use_json, const special::UseHistory& use_snapshot) {
@@ -282,6 +330,16 @@ static void append_history_snapshot(const std::string& line, const std::string& 
             if (preceding > exported_use_sequence) use_export_lost += preceding - exported_use_sequence;
             exported_use_sequence = use_snapshot.sequence;
         }
+    }
+}
+static void publish_snapshot(const std::string& line, const std::string& facts, const std::string& use_json,
+                             const special::UseHistory& use_snapshot, const std::vector<MapRecord>& records, uint64_t sequence) {
+    if(line.size()>131072) throw std::length_error("diagnostic_snapshot_limit");
+    const auto previous_count = count;
+    append_history_snapshot(with_map_history(line, records, history_map_sequence), use_json, use_snapshot);
+    if (count != previous_count) history_map_sequence = sequence;
+    if (publish_latest(with_map_history(line, records, 0))) {
+        last=facts; latest_map_sequence=sequence;
     }
 }
 static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
@@ -368,7 +426,9 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         ",\"special_use_history\":"+use_json+
         ",\"ammo_refill_history\":"+refill_history(special::refill_history())+
         ",\"controls_directory\":"+quoted(std::filesystem::path(special::input_directory()).u8string().c_str());
-    if (facts != last) {
+    uint64_t sequence = 0;
+    const auto& records = map_history(sequence);
+    if (facts != last || sequence != latest_map_sequence) {
         const auto& wide_key = prelaunch::diagnostic_key();
         std::string control;
         if (wide_key.size() >= 64) for (auto digit : wide_key.substr(wide_key.size()-64)) control.push_back(static_cast<char>(digit));
@@ -379,9 +439,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
             std::to_string(history_error)+",\"latest_error\":"+std::to_string(latest_error)+
             ",\"history_rotations\":"+std::to_string(history_rotations)+
             ",\"use_export_lost\":"+std::to_string(use_export_lost)+"}," + facts + "}\n";
-        if(line.size()>131072) throw std::length_error("diagnostic_snapshot_limit");
-        append_history_snapshot(line, use_json, use_snapshot);
-        if(publish_latest(line)) last=facts;
+        publish_snapshot(line, facts, use_json, use_snapshot, records, sequence);
     }
 }
 void record(const Snapshot& core, uint32_t engine_reason) noexcept {

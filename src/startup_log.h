@@ -1,6 +1,8 @@
 #pragma once
 #include "sentinel_inspection.h"
 namespace sentinel::startup_log {
+enum class MapEvent { automap, encounter, relay };
+void map_event(MapEvent, const char* format, ...) noexcept;
 uint32_t darklord(const char* line) noexcept;
 uint32_t recipe_fault(const char* line) noexcept;
 uint32_t encounter_recovery(const char* line) noexcept;

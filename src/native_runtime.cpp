@@ -15,6 +15,7 @@
 #include "save_campaign_native.h"
 #include "campaign_menu.h"
 #include "campaign_menu_native.h"
+#include "automap_diagnostics.h"
 #include "challenge_suppression.h"
 #include "fast_travel.h"
 #include "save_session.h"
@@ -371,7 +372,30 @@ using AutomapCollect=void(*)(uintptr_t,uintptr_t);
 AutomapCollect automap_collect=nullptr;
 using AutomapState=void(*)(uintptr_t,int);
 AutomapState automap_state=nullptr;
-#include "automap_catalog.h"
+automap_diag::Survey automap_survey;
+struct AutomapPublication {
+    uint64_t revision{}, generation{};
+    sc_context_map map{};
+    bool sampled{};
+    unsigned missed{};
+    void report_missed() const {
+        if (revision) startup_log::map_event(startup_log::MapEvent::automap,
+            "AP_AUTOMAP map=%s generation=%llu revision=%llu scan=superseded_before_frame scanned=0 helpers=0",
+            map.length ? map.bytes : "unknown",generation,revision);
+    }
+};
+AutomapPublication published_automap;
+
+static void note_automap_publication(uint64_t revision, uint64_t generation, AutomapPublication& missed) {
+    auto& prior = published_automap;
+    if (prior.revision == revision && prior.generation == generation) return;
+    if (prior.revision && !prior.sampled && prior.missed < 8) {
+        missed = prior;
+        ++prior.missed;
+    }
+    if (prior.generation != generation) prior.missed = 0;
+    prior.revision = revision; prior.generation = generation; prior.sampled = false; prior.map = bound_map_name;
+}
 
 void install_automap(const engine::Binding& b) {
     engine::LocalMemory memory;
@@ -408,18 +432,12 @@ bool automap_name(uintptr_t key,char (&name)[64]) {
     std::memcpy(name,data,static_cast<size_t>(length)); name[length]=0;
     return std::strlen(name)==static_cast<size_t>(length);
 }
-int automap_status(const sc_automap_request& snapshot,const char* map,const char* name) {
+int automap_status(const sc_automap_request& snapshot,const char* map,const char* name,uint32_t* helper_id=nullptr) {
     if (!snapshot.known) return false;
-    constexpr char helper[]="ap_automap_location_";
-    if (std::strncmp(name,helper,sizeof(helper)-1)) return false;
-    const char* digits=name+sizeof(helper)-1;
-    if (std::strlen(digits)!=7) return false;
-    uint32_t id=0;
-    for (unsigned i=0;i<7;++i) {
-        if (digits[i]<'0' || digits[i]>'9') return false;
-        id=id*10+static_cast<uint32_t>(digits[i]-'0');
-    }
-    for (const auto& marker:automap_markers) {
+    const auto id=automap_diag::location_id(name);
+    if (helper_id) *helper_id=id;
+    if (!id) return false;
+    for (const auto& marker:automap_diag::automap_markers) {
         if (marker.location!=id || std::strcmp(marker.map,map)) continue;
         const auto bit=id-SC_AUTOMAP_LOCATION_BASE;
         if (bit>=SC_AUTOMAP_LOCATION_BITS) return false;
@@ -427,8 +445,9 @@ int automap_status(const sc_automap_request& snapshot,const char* map,const char
     }
     return false;
 }
-bool automap_set_uncollected(uintptr_t object) {
+bool automap_set_uncollected(uintptr_t object, int32_t* initial_state=nullptr) {
     const auto state=*reinterpret_cast<int32_t*>(object+0x134);
+    if (initial_state) *initial_state=state;
     if (state==1 || state==2) return true;
     if (state!=0 || !*reinterpret_cast<uintptr_t*>(object+0x18)) return false;
     automap_state(object,1);
@@ -454,7 +473,26 @@ static bool collected_automap_entry(uintptr_t owner, const AutomapLists& list, c
     }
     return true;
 }
-static void reconcile_automap_entries(uintptr_t system, uintptr_t owner, const sc_automap_request& snapshot, const char* map_name, AutomapLists& list, uint64_t& scanned, uint64_t& collected, uint64_t& passes) {
+static uint8_t reveal_marker(uintptr_t object) {
+    using namespace automap_diag;
+    int32_t state{};
+    if (automap_set_uncollected(object,&state)) return matched | revealed;
+    if (state==0) return matched | inactive;
+    if (state==3) return matched | already_collected;
+    return matched | state_refused;
+}
+static uint8_t reconcile_marker(int marker_status, uintptr_t system, uintptr_t owner, const AutomapLists& list,
+                                const char* name, uintptr_t key, uintptr_t object, uint64_t& collected, bool& restart) {
+    using namespace automap_diag;
+    if (marker_status == 1) return reveal_marker(object);
+    if (marker_status != 2) return 0;
+    if (*reinterpret_cast<int32_t*>(object+0x134) == 3) return matched | hidden;
+    if (!automap_set_collected(system,key,object)) return matched | state_refused;
+    if (!collected_automap_entry(owner, list, name)) { restart = true; return matched | state_refused; }
+    ++collected;
+    return matched | hidden;
+}
+static void reconcile_automap_entries(uintptr_t system, uintptr_t owner, const sc_automap_request& snapshot, const char* map_name, AutomapLists& list, uint64_t& scanned, uint64_t& collected, uint64_t& passes, automap_diag::Pass* survey) {
     for (unsigned budget=0;budget<16 && collected<4;++budget) {
         if (!automap_lists(owner,list)) { automap_fault.store(1); break; }
         if (automap_cursor>=static_cast<uint32_t>(list.count)) {
@@ -463,41 +501,55 @@ static void reconcile_automap_entries(uintptr_t system, uintptr_t owner, const s
         const auto key=list.keys+static_cast<uintptr_t>(automap_cursor)*0x30;
         const auto object=list.values+static_cast<uintptr_t>(automap_cursor)*0x150;
         char name[64]{}; ++scanned;
+        if (survey) ++survey->scanned;
         if (!automap_name(key,name)) {
             ++automap_cursor; continue;
         }
-        const auto marker_status=automap_status(snapshot,map_name,name);
-        if (marker_status==1) {
-            automap_set_uncollected(object);
-            ++automap_cursor; continue;
-        }
-        if (marker_status!=2 || *reinterpret_cast<int32_t*>(object+0x134)==3) {
-            ++automap_cursor; continue;
-        }
-        if (!automap_set_collected(system,key,object)) { ++automap_cursor; continue; }
-        if (!collected_automap_entry(owner, list, name)) { automap_cursor=0; break; }
-        ++collected; ++automap_cursor;
+        uint32_t id=0;
+        const auto marker_status=automap_status(snapshot,map_name,name,&id);
+        bool restart=false;
+        const auto outcome=reconcile_marker(marker_status,system,owner,list,name,key,object,collected,restart);
+        if (survey) survey->entry(name,id,outcome);
+        if (restart) { automap_cursor=0; break; }
+        ++automap_cursor;
     }
+}
+static bool reconcile_automap_list(uintptr_t system, const char* map_name, uint64_t generation,
+                                   const sc_automap_request& snapshot, uint64_t& scanned, uint64_t& collected, uint64_t& passes) {
+    const auto owner=system+0x340;
+    AutomapLists list{};
+    if (!automap_lists(owner,list)) {
+        automap_fault.store(1); automap_survey.fault(map_name); return false;
+    }
+    if (automap_generation!=generation || automap_keys!=list.keys) {
+        automap_generation=generation; automap_keys=list.keys; automap_cursor=0;
+    }
+    auto* survey=automap_survey.begin(automap_cursor,list.keys,list.values,list.count);
+    reconcile_automap_entries(system,owner,snapshot,map_name,list,scanned,collected,passes,survey);
+    if (survey && passes && survey->scanned==static_cast<unsigned>(list.count)) automap_survey.finish(map_name,"complete");
+    if (automap_fault.load()) automap_survey.fault(map_name);
+    return true;
 }
 void reconcile_automap(uintptr_t map,const char* map_name,uint64_t generation) {
     if (!automap_ready.load(std::memory_order_acquire) || automap_fault.load()) return;
     sc_automap_request snapshot{};
-    AcquireSRWLockShared(&automap_lock); snapshot=automap_snapshot; ReleaseSRWLockShared(&automap_lock);
-    if (!snapshot.known || save::session().state()!=save::SessionState::admitted || !save::session().accepts_requests()) return;
+    AcquireSRWLockShared(&automap_lock);
+    snapshot=automap_snapshot;
+    if (published_automap.generation==generation) published_automap.sampled=true;
+    ReleaseSRWLockShared(&automap_lock);
+    if (!snapshot.known) {
+        if (snapshot.revision) automap_survey.publication(map_name,generation,snapshot);
+        return;
+    }
+    if (save::session().state()!=save::SessionState::admitted || !save::session().accepts_requests()) return;
+    automap_survey.publication(map_name,generation,snapshot);
     uint64_t scanned=0,collected=0,passes=0;
     __try {
         const auto image=binding.image.base;
         if (!map || *reinterpret_cast<uintptr_t*>(map)!=image+0x2ab30c8 ||
             *reinterpret_cast<uintptr_t*>(image+0x45f7370)!=map) return;
-        const auto system=map+0x1a7380;
-        const auto owner=system+0x340;
-        AutomapLists list{};
-        if (!automap_lists(owner,list)) { automap_fault.store(1); return; }
-        if (automap_generation!=generation || automap_keys!=list.keys) {
-            automap_generation=generation; automap_keys=list.keys; automap_cursor=0;
-        }
-        reconcile_automap_entries(system, owner, snapshot, map_name, list, scanned, collected, passes);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { automap_fault.store(GetExceptionCode()); }
+        if (!reconcile_automap_list(map+0x1a7380,map_name,generation,snapshot,scanned,collected,passes)) return;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { automap_fault.store(GetExceptionCode()); automap_survey.fault(map_name); }
     AcquireSRWLockExclusive(&automap_lock);
     automap_scanned+=scanned; automap_collected+=collected; automap_passes+=passes;
     ReleaseSRWLockExclusive(&automap_lock);
@@ -647,7 +699,10 @@ static void observe_frame_combat(uint32_t why, uintptr_t player, bool recovery_g
         if (namespace_id.size() == 64) std::memcpy(combat_context.namespace_id, namespace_id.c_str(), 65);
     }
     combat::observe(combat_context);
-    if (combat_context.world) expanded::observe(combat_context.world);
+    if (combat_context.world) {
+        expanded::observe(combat_context.world);
+        expanded::observe_encounters(combat_context.world, facts.current_map.bytes, scope.lifecycle_generation);
+    }
 }
 static void observe_frame_recovery(bool recovery_pending, bool recovery_gameplay, uint64_t before, uintptr_t expected_map_address, uintptr_t player, const sc_native_scope& scope, const sc_context_snapshot& facts) {
     if (recovery_pending) {
@@ -1336,6 +1391,7 @@ static uint32_t publish_automap(const sc_automap_request& request) {
     return outcome;
 }
 sc_automap_result automap_request(const sc_automap_request& request) {
+    AutomapPublication missed{};
     sc_automap_result out{}; out.size=sizeof(out); out.abi_version=SC_AUTOMAP_ABI_VERSION;
     out.kind=request.kind; out.request_id=request.execution.request_id;
     std::memcpy(out.nonce,request.execution.nonce,sizeof(out.nonce));
@@ -1351,11 +1407,13 @@ sc_automap_result automap_request(const sc_automap_request& request) {
     else if (admitted && request.kind==SC_AUTOMAP_OBSERVE) out.outcome=SC_AUTOMAP_ACCEPTED;
     else if (admitted && request.kind==SC_AUTOMAP_PUBLISH && request.known<=1 && request.revision) {
         out.outcome = publish_automap(request);
+        if (out.outcome==SC_AUTOMAP_ACCEPTED) note_automap_publication(request.revision,out.scope.lifecycle_generation,missed);
     }
     out.known=automap_snapshot.known; out.revision=automap_snapshot.revision;
     out.native_fault=automap_fault.load(); out.scanned=automap_scanned;
     out.collected=automap_collected; out.completed_passes=automap_passes;
     ReleaseSRWLockExclusive(&automap_lock); ReleaseSRWLockShared(&lock);
+    missed.report_missed();
     return out;
 }
 sc_campaign_result campaign_request(uint16_t operation,const sc_campaign_request& request,const sc_campaign_summary* summary,
