@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <algorithm>
 
 namespace sentinel::campaign_menu {
@@ -1308,6 +1309,10 @@ bool label_campaign_rows(uintptr_t widgets) {
         uintptr_t widget=0;
         if (!read(widgets,static_cast<size_t>(i)*8,widget) || !widget) { fault("native_campaign_widget_missing"); return false; }
         std::string label=shown.rows[i].title;
+        constexpr std::string_view master_suffix=" MASTER LEVEL";
+        const auto suffix=label.rfind(master_suffix);
+        if (suffix!=std::string::npos && suffix+master_suffix.size()==label.size())
+            label.replace(suffix,master_suffix.size()," ML");
         if (shown.rows[i].flags&SC_CAMPAIGN_GOAL) label+=" / GOAL";
         if (!(shown.rows[i].flags&SC_CAMPAIGN_UNLOCKED)) label+=" / LOCKED";
         else if (shown.rows[i].flags&SC_CAMPAIGN_COMPLETED) label+=" / COMPLETED";
