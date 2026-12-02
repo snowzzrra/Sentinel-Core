@@ -953,13 +953,18 @@ struct ProjectionFrame {
         render_row_slope = std::isfinite(render_yy) && std::isfinite(render_yx) && std::fabs(render_yy) > 0.000001f ? render_yx / render_yy : 0.0f;
         authored_arrow_origin = {};
         arrow_origins = position(arrow_source, authored_arrow_origin);
-        const Point arrow_baseline = center(flame_icon_bounds);
-        switch_width = switch_bounds.br.x - switch_bounds.tl.x;
-        const float toggle_x = flame_icon_bounds.tl.x - switch_gap - switch_width * 0.5f + center(arrow_bounds).x - center(switch_bounds).x;
-        toggle_target = {toggle_x, arrow_baseline.y + center(arrow_bounds).y - center(switch_bounds).y - (toggle_x - arrow_baseline.x) * render_row_slope};
-        special_x = flame_icon_bounds.tl.x - switch_gap * 2 - switch_width - (flame_icon_bounds.br.x - flame_icon_bounds.tl.x) * 0.5f;
         const Point flame_center = center(flame_icon_bounds);
-        special_target = {special_x, flame_center.y - (special_x - flame_center.x) * render_row_slope};
+        Rect plate_bounds{};
+        if (!bounds(child(flame_root, "background"), parent, plate_bounds)) plate_bounds = flame_icon_bounds;
+        const Point plate_center = center(plate_bounds);
+        const auto row_y = [this](Point row, float x) { return row.y - (x - row.x) * render_row_slope; };
+        const Point arrow_center = center(arrow_bounds);
+        const Point switch_center = center(switch_bounds);
+        switch_width = switch_bounds.br.x - switch_bounds.tl.x;
+        const float toggle_x = flame_icon_bounds.tl.x - switch_gap - switch_width * 0.5f + arrow_center.x - switch_center.x;
+        toggle_target = {toggle_x, row_y(flame_center, toggle_x) + (arrow_center.y - switch_center.y)};
+        special_x = flame_icon_bounds.tl.x - switch_gap * 2 - switch_width - (flame_icon_bounds.br.x - flame_icon_bounds.tl.x) * 0.5f;
+        special_target = {special_x, row_y(plate_center, special_x)};
     }
     bool native_layout_ready() {
         return ((native_arrow_visual && switch_width > 0) || arrow_origin_only) && flame_visual && active_stage_forward &&
@@ -1014,18 +1019,14 @@ struct ProjectionFrame {
     }
     void move_special_position(NativePosition* saved) {
         const auto root = saved == &(*active_position) ? active_root : inactive_root;
-        Point original{}, reference{};
+        Point original{};
         const auto vertical_leaf = child(root, "background");
-        Rect reference_bounds{};
         // native glyphs animate inside fixed equipment plates
         if (!remember_native(*saved, root, movie, epoch) || !native_visual_center(*saved, vertical_leaf, parent, original)) {
             if (saved == &(*active_position)) switch_failure = "switch_move_active_failed";
             return;
         }
-        if (!bounds(child(flame_root, "background"), parent, reference_bounds)) reference_bounds = flame_icon_bounds;
-        reference = center(reference_bounds);
-        const float target_y = reference.y - (special_target.x - reference.x) * render_row_slope;
-        if (!move_native(*saved, parent, {special_target.x - original.x, target_y - original.y})) {
+        if (!move_native(*saved, parent, {special_target.x - original.x, special_target.y - original.y})) {
             if (saved == &(*active_position)) switch_failure = "switch_move_active_failed";
         }
     }
@@ -1034,9 +1035,19 @@ struct ProjectionFrame {
             move_special_position(saved);
         }
     }
+    Point match_rendered_y(Point slot, Point reference) const {
+        const auto m = render_matrix;
+        const Point screen{m[0] * slot.x + m[2] * slot.y + m[4], m[3] * reference.x + m[1] * reference.y + m[5]};
+        Point matched{};
+        return unrender(parent, screen, matched) ? matched : slot;
+    }
     void place_arrow() {
         if (!switch_available || switch_failure) return;
-        place(special_arrow, {toggle_target.x - arrow_offset.x, toggle_target.y - arrow_offset.y});
+        Point reference{authored_arrow_origin.x + arrow_offset.x, authored_arrow_origin.y + arrow_offset.y};
+        Rect native_bounds{};
+        if (!arrow_origin_only && bounds(child(arrow_source, "arrow"), parent, native_bounds)) reference = center(native_bounds);
+        const Point target = match_rendered_y(toggle_target, reference);
+        place(special_arrow, {target.x - arrow_offset.x, target.y - arrow_offset.y});
         move_specials();
         if (!switch_failure) {
             show(special_arrow, true);
@@ -1280,6 +1291,10 @@ struct ProjectionFrame {
         }
         return true;
     }
+    bool switch_keycap_bounds(uintptr_t cta, Rect& rect) const {
+        const auto keyboard = child(cta, "kbm");
+        return keyboard && (bounds(keyboard, parent, rect) || bounds(child(donor, "kbm"), parent, rect, keyboard));
+    }
     bool measure_keycaps() {
         const auto donor_center = center(donor_bounds);
         const auto keycap_stage = reinterpret_cast<const float*>(parent + 0x90);
@@ -1293,6 +1308,12 @@ struct ProjectionFrame {
         keycap_baseline_y = donor_center.y;
         refill_key_target = {refill_anchor.x, keycap_baseline_y + (donor_center.x - refill_anchor.x) * keycap_row_slope};
         toggle_key_target = {toggle_target.x, keycap_baseline_y + (donor_center.x - toggle_target.x) * keycap_row_slope};
+        if (arrow_ready) {
+            Rect key_bounds{};
+            if (switch_keycap_bounds(child(arrow_source, "cta"), key_bounds) ||
+                switch_keycap_bounds(child(child(arrow_source, "icon"), "cta"), key_bounds))
+                toggle_key_target = match_rendered_y(toggle_key_target, center(key_bounds));
+        }
         bind_failure = nullptr;
         return true;
     }
