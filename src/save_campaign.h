@@ -58,6 +58,7 @@ public:
     bool begin_create(bool clean_native_history, const std::string& slot, int32_t index, bool prospective);
     bool begin_resume(const std::string& mission_destination = {}, uint32_t stage_id=0, uint32_t variant=2);
     bool prepare_menu_save(const CampaignTransition&, uint32_t stage_id=0);
+    bool fortress_mission_pending(uint32_t& stage_id) const;
     void cancel_menu_save();
     bool restoring_mission_checkpoint() const;
     bool final_death(uint32_t stage_id);

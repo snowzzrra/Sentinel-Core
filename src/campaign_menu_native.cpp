@@ -21,6 +21,7 @@
 #include <algorithm>
 
 namespace sentinel::campaign_menu {
+uintptr_t mapload_for(const StageRoute& route);
 namespace {
 decltype(&MH_EnableHook) menu_enable_operation = MH_EnableHook;
 MH_STATUS WINAPI enable_menu_hook(void* target) { return menu_enable_operation(target); }
@@ -1279,7 +1280,11 @@ bool bind_campaign_source(const sc_campaign_row& row,Entry& entry,uintptr_t sour
         !read(source,0,name) || name.length<1 || name.length>=192 ||
         memory.copy(reinterpret_cast<uintptr_t>(name.data),map,static_cast<size_t>(name.length)+1).reason ||
         map[name.length] || std::strcmp(map,row.map) || !read(source,0x30,entry.dependencies)) return false;
-    if (route && route->variant==6) entry.dependencies={};
+    if (route && route->variant==6) {
+        entry.dependencies={};
+        // the fortress arm copies these layers into the map descriptor
+        if (const auto declaration=mapload_for(*route)) read(declaration,0xd0,entry.dependencies);
+    }
     return true;
 }
 bool prepare_campaign_rows(const Projection& projection,uintptr_t previous) {
@@ -1475,6 +1480,12 @@ bool request_map(uintptr_t request,const std::string& map) {
         !memory.copy(reinterpret_cast<uintptr_t>(value.data),bytes,map.size()+1).reason && !std::strcmp(bytes,map.c_str());
 }
 uintptr_t mapload_for(const StageRoute& route) { return find_material(mapload_registry,route.entry,0); }
+bool master_descriptor_declaration(uint32_t stage_id,const std::string& map,uintptr_t& declaration) {
+    const auto route=stage_route(stage_id);
+    if (!route || route->variant!=6 || route->map!=map) return false;
+    declaration=mapload_for(*route);
+    return declaration!=0;
+}
 void configure_stage_request(uintptr_t request,uint32_t variant,uintptr_t entry) {
     string_assign(request+0x60,"");
     *reinterpret_cast<uint32_t*>(request+0x90)=0;

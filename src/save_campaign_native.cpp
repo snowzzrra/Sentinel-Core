@@ -567,6 +567,34 @@ static bool read_campaign_descriptor(uintptr_t self, uintptr_t descriptor, std::
     }
     return true;
 }
+static bool matching_master_layers(uintptr_t descriptor,uintptr_t declaration,uint32_t& count) {
+    uintptr_t active_data=0,declared_data=0;
+    uint32_t declared_count=0;
+    uintptr_t active[64],declared[64];
+    if (!read(descriptor,0x1950,count) || !count || count>std::size(active) ||
+        !read(declaration,0xd8,declared_count) || declared_count!=count ||
+        !read(descriptor,0x1948,active_data) || !read(declaration,0xd0,declared_data)) return false;
+    const auto bytes=count*sizeof(uintptr_t);
+    return !memory.copy(active_data,active,bytes).reason && !memory.copy(declared_data,declared,bytes).reason &&
+        std::memcmp(active,declared,bytes)==0;
+}
+// fortress mission select submits master levels as plain missions
+static void promote_fortress_master_descriptor(uintptr_t descriptor,const std::string& map) {
+    uint32_t stage_id=0,subtype=0,count=0,campaign_type=0;
+    uintptr_t mapload=0,declaration=0,ai_pool=0,campaign=0;
+    if (!session().campaign_run.fortress_mission_pending(stage_id)) return;
+    if (!read(descriptor,0x19c0,subtype) || subtype!=2 || !read(descriptor,0x19d8,mapload) || mapload) return;
+    if (!campaign_menu::master_descriptor_declaration(stage_id,map,declaration) ||
+        !matching_master_layers(descriptor,declaration,count)) return;
+    if (!read(declaration,0xf8,ai_pool) || !read(descriptor,0x19d0,campaign) ||
+        (campaign && !read(campaign,0x94,campaign_type))) return;
+    *reinterpret_cast<uint32_t*>(descriptor+0x19c0)=6;
+    *reinterpret_cast<uintptr_t*>(descriptor+0x19d8)=declaration;
+    *reinterpret_cast<uintptr_t*>(descriptor+0x19e0)=ai_pool;
+    if (campaign_type==3) *reinterpret_cast<uint32_t*>(descriptor+0x19c4)=5;
+    session().btrace.record(BStage::transition,BStatus::succeeded,"fortress_master_descriptor_promoted",0,
+        {{"stage_id",stage_id},{"layers",count}},descriptor);
+}
 bool campaign_change_begin(uintptr_t self,uintptr_t descriptor,CampaignTransition& transition) {
     if (!session().campaign_run.enabled()) return true;
     session().btrace.record(BStage::transition,BStatus::entered,"native_transition_enter",0,
@@ -599,6 +627,7 @@ bool campaign_change_begin(uintptr_t self,uintptr_t descriptor,CampaignTransitio
     if (!campaign.resumed && campaign.phase=="native_start_queued" && map!="game/hub/hub") {
         session().campaign_run.refuse("native_bootstrap_source_unexpected",BStage::transition); return false;
     }
+    promote_fortress_master_descriptor(descriptor,map);
     uint32_t subtype=0,stage_id=0;
     if (!admit_stage_descriptor(descriptor,map,subtype,stage_id)) return false;
     transition.campaign=session().campaign_run.map_begin(map,transition.generation_before,transition.event_id,subtype,stage_id);

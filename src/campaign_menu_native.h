@@ -28,6 +28,7 @@ void pump_campaign(uintptr_t screen, void (*pump)(uintptr_t));
 bool mission_request(uintptr_t request, std::string& destination, uint32_t* stage_id=nullptr);
 bool request_map(uintptr_t request, const std::string& map);
 bool checkpoint_request(uintptr_t request,uint32_t stage_id);
+bool master_descriptor_declaration(uint32_t stage_id,const std::string& map,uintptr_t& declaration);
 uint32_t descriptor_stage(uintptr_t descriptor,const std::string& map,uint32_t variant);
 uintptr_t restart_load_request();
 bool restart_mission_request(uintptr_t request,std::string& destination,uint32_t* stage_id=nullptr);

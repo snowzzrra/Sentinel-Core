@@ -188,6 +188,12 @@ bool Campaign::prepare_menu_save(const CampaignTransition& boundary,uint32_t sta
         {{"generation",menu_save_generation_},{"checkpoint",state_.checkpoint},{"catalog",catalog},{"fortress",fortress}});
     return true;
 }
+bool Campaign::fortress_mission_pending(uint32_t& stage_id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (menu_save_source_!=MenuSaveSource::active_fortress || !mission_destination_.empty() || !state_.menu_stage_id) return false;
+    stage_id=state_.menu_stage_id;
+    return true;
+}
 void Campaign::cancel_menu_save() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     state_.menu_stage_id=0;
