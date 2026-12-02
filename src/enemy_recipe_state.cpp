@@ -11,8 +11,9 @@ namespace sentinel::expanded {
 namespace {
 constexpr size_t max_bytes = 8 * 1024 * 1024;
 constexpr uint32_t max_requests = 100000, max_actors = 1000000;
-bool identifier(std::string_view value) {
-    return !value.empty() && value.size() <= 191 &&
+constexpr size_t max_owner_length = 511;
+bool identifier(std::string_view value, size_t maximum = 191) {
+    return !value.empty() && value.size() <= maximum &&
         value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/-.") == value.npos;
 }
 bool valid_credit(const RecipeRequest& value) {
@@ -25,7 +26,7 @@ bool valid_quantities(const RecipeRequest& value) {
         value.maximum_emissions <= INT32_MAX && (value.physical_units || !value.maximum_emissions);
 }
 bool valid(const RecipeRequest& value) {
-    return identifier(value.owner) && identifier(value.origin) && value.label.size() <= 1024 && value.label.find('\0') == value.label.npos &&
+    return identifier(value.owner, max_owner_length) && identifier(value.origin) && value.label.size() <= 1024 && value.label.find('\0') == value.label.npos &&
         value.logical_mask && value.logical_mask < (uint64_t{1} << 44) &&
         !(value.logical_mask & (value.logical_mask - 1)) &&
         valid_quantities(value) &&
@@ -62,7 +63,7 @@ bool selects(const RecipeRequest& request, uint64_t mask) {
     return (request.logical_mask & mask) != 0;
 }
 bool valid_member(const RecipeMembership& value) {
-    return identifier(value.owner) && value.label.size() <= 1024 && value.label.find('\0') == value.label.npos;
+    return identifier(value.owner, max_owner_length) && value.label.size() <= 1024 && value.label.find('\0') == value.label.npos;
 }
 struct Integer {
     std::vector<uint32_t> words{0};
@@ -166,7 +167,7 @@ struct Reader {
     }
     bool credit_scope(RecipeCreditScope& scope) {
         uint64_t units = 0;
-        if (!text(scope.request, 191) || !text(scope.owner, 191) || !text(scope.label, 1024) ||
+        if (!text(scope.request, 191) || !text(scope.owner, max_owner_length) || !text(scope.label, 1024) ||
             !integer(units, 4) || !valid_member({scope.owner, scope.label})) return false;
         scope.units = static_cast<uint32_t>(units); return true;
     }
@@ -768,7 +769,7 @@ bool RecipeState::capture(std::string& out) const {
     out = std::move(bytes); return true;
 }
 static bool restore_request(Reader& in, std::string& key, RecipeRequest& request, uint64_t& units, uint64_t& physical, uint64_t& credit_limit, uint64_t& final_credit) {
-    return in.text(key, 191) && identifier(key) && in.text(request.owner, 191) && in.text(request.origin, 191) &&
+    return in.text(key, 191) && identifier(key) && in.text(request.owner, max_owner_length) && in.text(request.origin, 191) &&
         in.text(request.label, 1024) && in.integer(request.logical_mask, 8) &&
         in.integer(units, 4) && in.integer(physical, 4) && in.integer(request.maximum_emissions, 8) &&
         in.integer(credit_limit, 4) && in.integer(final_credit, 4) &&
@@ -797,7 +798,7 @@ static bool restore_actor_members(Reader& in, uint64_t members, RecipeActor& act
     std::set<std::pair<std::string, std::string>> memberships;
     for (uint64_t j = 0; j < members; ++j) {
         RecipeMembership member;
-        if (!in.text(member.owner, 191) || !in.text(member.label, 1024) || !valid_member(member) ||
+        if (!in.text(member.owner, max_owner_length) || !in.text(member.label, 1024) || !valid_member(member) ||
             !memberships.emplace(member.owner, member.label).second) return false;
         actor.memberships.push_back(std::move(member));
     }
@@ -902,7 +903,7 @@ static bool restore_watches(Reader& in, uint64_t count, RecipeState& restored, s
     for (uint64_t i = 0; i < count; ++i) {
         std::string key; RecipeWatch watch; uint64_t baselines = 0;
         if (!in.text(key, 191) || !in.integer(watch.mask, 8) || !watch.mask || watch.mask >= (uint64_t{1} << 44) ||
-            !in.text(watch.owner, 191) || !in.text(watch.label, 1024) || !in.integer(baselines, 4) ||
+            !in.text(watch.owner, max_owner_length) || !in.text(watch.label, 1024) || !in.integer(baselines, 4) ||
             baselines > credits.size() || total_baselines + baselines > max_actors ||
             !identifier(key) || !valid_member({watch.owner, watch.label}) ||
             watches.find(key) != watches.end()) return false;
