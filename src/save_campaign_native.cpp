@@ -20,18 +20,32 @@
 #include <intrin.h>
 
 namespace sentinel::save {
+extern "C" void sc_dispatch_checkpoint();
+extern "C" uintptr_t sc_dispatch_store;
+uintptr_t sc_dispatch_store=0;
 namespace {
+uintptr_t image=0, root=0;
+constexpr uint32_t dispatch_rva=0x66af88;
+void* removed_dispatch=nullptr;
 MH_STATUS WINAPI disable_campaign_hook(void* site) {
-    return drain_native_startup() ? MH_DisableHook(site) : MH_ERROR_MEMORY_PROTECT;
+    if (!drain_native_startup()) return MH_ERROR_MEMORY_PROTECT;
+    if (site!=reinterpret_cast<void*>(image+dispatch_rva)) return MH_DisableHook(site);
+    // removing the enabled site remaps suspended relay PCs before MinHook frees the relay
+    const auto status=MH_RemoveHook(site);
+    if (status==MH_OK) removed_dispatch=site;
+    return status;
 }
 MH_STATUS WINAPI remove_campaign_hook(void* site) {
+    if (site==removed_dispatch) {
+        removed_dispatch=nullptr;
+        return MH_OK;
+    }
     return drain_native_startup() ? MH_RemoveHook(site) : MH_ERROR_MEMORY_PROTECT;
 }
 hooks::HookSet campaign_hooks("save_campaign",
                               {MH_CreateHook, MH_EnableHook, disable_campaign_hook, remove_campaign_hook},
                               &session().installation, 4);
-void* campaign_originals[11]{};
-uintptr_t image=0, root=0;
+void* campaign_originals[12]{};
 bool prior_campaign=false;
 using NewGame=void(*)(uintptr_t,uint32_t,uint8_t);
 using NewInternal=void(*)(uintptr_t,uint32_t,uint8_t,uint32_t);
@@ -193,7 +207,9 @@ static uint64_t continue_campaign_action(uintptr_t screen, uintptr_t action) {
     if (!session().accepts_requests() || !read(root,0x44,game_state) || game_state!=SC_GAME_MAIN_MENU ||
         !read(image+0x45f7370,0,game) || (game && !read(game,0x1968,flags))) return 1;
     auto& campaign=session().campaign_run;
-    const auto target=campaign_menu::continue_target(campaign.snapshot());
+    const auto snapshot=campaign.snapshot();
+    const auto target=campaign_menu::continue_target(snapshot);
+    campaign_menu::trace_continue(snapshot,target,true);
     if (target.action==campaign_menu::ContinueAction::wait) {
         continue_waiting.store(true);
         return 1;
@@ -727,12 +743,29 @@ bool queued_slot_matches(uintptr_t name,const CampaignSnapshot& campaign) {
     const auto size=campaign.slot.size()+1;
     return !memory.copy(name,slot,size).reason && !std::memcmp(slot,campaign.slot.c_str(),size);
 }
+uint8_t queued_stage_tag(uint32_t stage) {
+    const auto route=campaign_menu::stage_route(stage);
+    return route && route->index<127 ? static_cast<uint8_t>((route->index+1)<<1) : 0;
+}
+bool full_save_request(uintptr_t request) {
+    return *reinterpret_cast<const uint8_t*>(request+0x64)!=0 &&
+        !*reinterpret_cast<const uint8_t*>(request+0x66) && !*reinterpret_cast<const uint8_t*>(request+0x6a);
+}
 void set_queued_persistence(uintptr_t map,uintptr_t name,bool requested) {
+    // the queue copies +0x69 verbatim until dispatch replaces it with a subtype flag
+    auto& tag=*reinterpret_cast<uint8_t*>(map+0x1a91);
+    tag&=1;
     uint8_t stored=0;
     if (!is_master_map(map) || !read(map,0x1a89,stored)) return;
     const auto campaign=session().campaign_run.snapshot();
-    const bool keep=requested && !stored && master_save_slot(map,map+0x1a28,campaign) && queued_slot_matches(name,campaign);
-    if (keep) *reinterpret_cast<uint8_t*>(map+0x1a89)=1;
+    const auto request=map+0x1a28;
+    const auto stage_tag=queued_stage_tag(campaign.stage_id);
+    const bool keep=requested && !stored && stage_tag && full_save_request(request) &&
+        master_save_slot(map,request,campaign) && queued_slot_matches(name,campaign);
+    if (keep) {
+        tag|=stage_tag;
+        *reinterpret_cast<uint8_t*>(request+0x61)=1;
+    }
     session().btrace.record(BStage::queued_persist,BStatus::succeeded,keep ? "kept" : "vanilla",campaign.checkpoint,
         {{"stage",campaign.stage_id},{"requested",requested}});
 }
@@ -744,6 +777,31 @@ uint64_t queue_checkpoint_entry(uintptr_t map,uintptr_t name,uint8_t persist,uin
         if (lease.committed && (result&0xff)) set_queued_persistence(map,name,persist!=0);
         return result;
     } __finally { campaign_hooks.leave(lease); }
+}
+bool dispatched_master(uint8_t tag,uintptr_t map,uintptr_t request) {
+    if (!tag || !full_save_request(request)) return false;
+    const auto campaign=session().campaign_run.snapshot();
+    return tag==queued_stage_tag(campaign.stage_id) && master_save_slot(map,request,campaign);
+}
+int dispatch_inhibition(uintptr_t map,int cvar) {
+    if (!cvar) return *reinterpret_cast<const uint8_t*>(map+0x19d0);
+    uint8_t inhibited=0;
+    return read(map,0x19d0,inhibited) ? inhibited : -1;
+}
+uint8_t dispatched_persist(uint32_t subtype,uintptr_t request,uint8_t tag,bool committed) {
+    const auto setting=*reinterpret_cast<const uintptr_t*>(image+0x45f5d80);
+    const auto cvar=*reinterpret_cast<const int32_t*>(setting+8);
+    const auto map=*reinterpret_cast<const uintptr_t*>(image+0x45f7370);
+    const auto inhibited=dispatch_inhibition(map,cvar);
+    const bool gate=cvar || inhibited==0;
+    const auto pre=*reinterpret_cast<const uint8_t*>(request+0x61);
+    const bool native=gate && subtype!=6;
+    if (!committed) return native;
+    const bool keep=gate && subtype==6 && pre==1 && dispatched_master(tag & 0xfe,map,request);
+    const bool post=native || keep;
+    session().btrace.record(BStage::dispatched_persist,BStatus::succeeded,keep ? "kept" : "vanilla",0,
+        {{"pre",pre},{"post",post},{"subtype",subtype},{"cvar",cvar},{"inhibited",inhibited}},request);
+    return post;
 }
 bool next_map_persist(uintptr_t map) {
     uintptr_t setting=0;
@@ -864,6 +922,11 @@ void check_factory_persistence(uintptr_t caller,uintptr_t request) {
         BStatus::succeeded,keep ? "kept" : "vanilla",campaign.checkpoint,{{"stage",campaign.stage_id}});
 }
 }
+extern "C" uint8_t sc_dispatched_persist(uint32_t subtype,uintptr_t request,uint8_t tag) {
+    const auto lease=campaign_hooks.enter(11);
+    __try { return dispatched_persist(subtype,request,tag,lease.committed); }
+    __finally { campaign_hooks.leave(lease); }
+}
 SaveReference* campaign_save_factory(uintptr_t caller,uintptr_t expected_caller,uintptr_t manager,
         SaveReference* out,uint32_t user,uintptr_t request,NativeSaveFactory original) {
     if (session().campaign_run.enabled()) session().btrace.record(BStage::checkpoint_factory,BStatus::entered,"native_campaign_factory_enter",0,
@@ -920,6 +983,19 @@ std::array<native::Target,14> campaign_targets(uintptr_t base) {
     }
     return targets;
 }
+static bool validate_dispatch(const engine::Image& executable,HANDLE stop) {
+    auto target=native::target_from_hex(image+0x66add0,"4883ec4848895c245848896c246048897c2438488bf94c89642430488d0dd6f8");
+    const struct { uint32_t offset; const char* bytes; } windows[]={
+        {0x199,"4c8bb7a09c00008b88c01900004c89a7989d00008d41fea9fbffffff0f95c041"},
+        {0x1b8,"41884669488b05edadf803443960087510488b05d0c3f8034438a0d019000075"},
+        {0x1d0,"4438a0d0190000750a83f90674050fb6c3eb0232c0ba18000000418846614c8d"}};
+    for (const auto& window:windows) {
+        target.signature_offset=window.offset;
+        target.signature=native::target_from_hex(0,window.bytes).bytes;
+        if (native::validate_recorded(session().installation,memory,executable,target,stop,GetTickCount64()+3000,4,20)) return false;
+    }
+    return true;
+}
 bool install_campaign_hooks(const engine::Binding& binding,HANDLE stop) {
     if (!session().campaign_requested()) return true;
     image=binding.image.base; root=binding.root;
@@ -934,6 +1010,7 @@ bool install_campaign_hooks(const engine::Binding& binding,HANDLE stop) {
     constexpr unsigned master_ids[]={15,16,18,19};
     for (unsigned i=0;i<std::size(master_targets);++i)
         if (native::validate_recorded(session().installation,memory,binding.image,master_targets[i],stop,GetTickCount64()+3000,4,master_ids[i])) return false;
+    if (!validate_dispatch(binding.image,stop)) return false;
     void* detours[] = {reinterpret_cast<void*>(new_game_entry),      reinterpret_cast<void*>(new_internal_entry),
                        reinterpret_cast<void*>(load_game_entry),     reinterpret_cast<void*>(parse_game_entry),
                        reinterpret_cast<void*>(set_cvar_entry),      reinterpret_cast<void*>(campaign_action_entry),
@@ -948,6 +1025,8 @@ bool install_campaign_hooks(const engine::Binding& binding,HANDLE stop) {
     for (unsigned i=0;i<std::size(master_detours);++i)
         specs[8+i]={master_targets[i].address,master_detours[i],&campaign_originals[8+i],master_ids[i],
             static_cast<uint32_t>(master_targets[i].address-image)};
+    sc_dispatch_store=image+0x66afb5;
+    specs[11]={image+dispatch_rva,reinterpret_cast<void*>(sc_dispatch_checkpoint),&campaign_originals[11],20,dispatch_rva};
     original_new = HookOriginal<campaign_hooks, 0, NewGame>::call;
     original_internal = HookOriginal<campaign_hooks, 1, NewInternal>::call;
     original_load = HookOriginal<campaign_hooks, 2, LoadGame>::call;

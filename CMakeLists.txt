@@ -165,7 +165,8 @@ target_include_directories(sentinel_native_model PUBLIC include src)
 
 add_library(sentinel_save_session STATIC src/save_session.cpp src/save_installation.cpp src/save_collector.cpp src/save_delete.cpp src/save_write.cpp src/save_sdk_write.cpp src/save_profile.cpp src/save_provider.cpp src/save_catalog.cpp src/save_profile_prerequisite.cpp src/save_readback.cpp src/save_backup.cpp src/save_submission.cpp src/save_campaign.cpp)
 target_link_libraries(sentinel_save_session PUBLIC sentinel_save_storage sentinel_observer)
-target_sources(sentinel_save_session PRIVATE src/save_restart.cpp)
+target_sources(sentinel_save_session PRIVATE src/save_restart.cpp bootstrap/forwarders.asm)
+target_compile_definitions(sentinel_save_session PRIVATE "$<$<COMPILE_LANGUAGE:ASM_MASM>:SC_CAMPAIGN_DISPATCH>")
 target_sources(sentinel_save_session PRIVATE src/save_recovery.cpp)
 # Fault controls and the storage copy belong only to synthetic test targets.
 add_library(sentinel_fault_storage STATIC src/save_storage.cpp src/prelaunch.cpp)

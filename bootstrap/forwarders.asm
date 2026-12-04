@@ -1,3 +1,28 @@
+IFDEF SC_CAMPAIGN_DISPATCH
+EXTERN sc_dispatched_persist:PROC
+EXTERN sc_dispatch_store:QWORD
+.code
+PUBLIC sc_dispatch_checkpoint
+sc_dispatch_checkpoint PROC FRAME
+    ; the dispatcher has already saved these registers before entering this block
+    .allocstack 48h
+    .savereg rbx, 58h
+    .savereg rbp, 60h
+    .savereg rdi, 38h
+    .savereg r12, 30h
+    .savereg r15, 20h
+    .savereg rsi, 40h
+    .savereg r14, 28h
+    .endprolog
+    movzx r8d, byte ptr [r14+69h]
+    mov byte ptr [r14+69h], al
+    mov rdx, r14
+    call sc_dispatched_persist
+    ; a RIP-relative indirect jump looks like an epilogue to the Windows unwinder
+    mov r11, sc_dispatch_store
+    jmp r11
+sc_dispatch_checkpoint ENDP
+ELSE
 ; Preserve the complete x64 register argument ABI, including private exports.
 ; The resolver runs on the calling thread; DLL attachment only starts the worker.
 EXTERN sc_resolve_system_export:PROC
@@ -43,4 +68,5 @@ FORWARD sc_forward_1, 1
 FORWARD sc_forward_2, 2
 FORWARD sc_forward_3, 3
 FORWARD sc_forward_4, 4
+ENDIF
 END

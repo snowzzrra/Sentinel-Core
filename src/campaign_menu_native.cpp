@@ -1680,6 +1680,15 @@ ContinueTarget projected_continue(const save::CampaignSnapshot& snapshot,const P
 ContinueTarget continue_target(const save::CampaignSnapshot& snapshot) {
     return projected_continue(snapshot,menu().projection());
 }
+void trace_continue(const save::CampaignSnapshot& snapshot,ContinueTarget target,bool selected) {
+    constexpr const char* actions[]={"checkpoint","wait","master_level","choose_mission","restart"};
+    const auto& saved=snapshot.confirmed;
+    save::session().btrace.record(save::BStage::continue_selection,save::BStatus::succeeded,
+        actions[static_cast<size_t>(target.action)],snapshot.checkpoint,
+        {{"selected",selected},{"master_stage_id",snapshot.master_stage_id},{"confirmed_id",saved.id},
+         {"confirmed_subtype",saved.subtype},{"master_checkpoint",saved.master_checkpoint},{"target_stage_id",target.stage_id}},
+        0,saved.map);
+}
 const char* resume_label(ContinueAction action,bool hub) {
     if (action==ContinueAction::restart || action==ContinueAction::master_level) return player_strings::menu_restart_stage;
     if (action==ContinueAction::choose_mission) return player_strings::menu_choose_mission;
@@ -1698,11 +1707,17 @@ bool campaign_action_widgets(uintptr_t screen,uintptr_t list,uintptr_t& resume,u
     }
     return contains_choose;
 }
-void label_campaign_action(uintptr_t widget,const char* wanted) {
-        save::NativeString current{}; char text[96]{};
-        if (read(widget,0x188,current) && current.length>=0 && current.length<96 && current.data &&
-            !memory.copy(reinterpret_cast<uintptr_t>(current.data),text,size_t(current.length)+1).reason && !std::strcmp(text,wanted)) return;
-        string_assign(widget+0x188,wanted);
+bool label_campaign_action(uintptr_t widget,const char* wanted) {
+    save::NativeString current{}; char text[96]{};
+    if (read(widget,0x188,current) && current.length>=0 && current.length<96 && current.data &&
+        !memory.copy(reinterpret_cast<uintptr_t>(current.data),text,size_t(current.length)+1).reason && !std::strcmp(text,wanted)) return false;
+    string_assign(widget+0x188,wanted);
+    return true;
+}
+std::string continue_map(const save::CampaignSnapshot& snapshot,ContinueAction action,const sc_campaign_row* row) {
+    if (action==ContinueAction::checkpoint) return snapshot.confirmed.map;
+    if (action==ContinueAction::restart) return snapshot.restart_map;
+    return row ? row->map : "";
 }
 void select_campaign_action(uintptr_t list,uintptr_t choose,uintptr_t focused,uintptr_t resume,bool hub,bool entered,bool projected) {
     uintptr_t table=0,select=0;
@@ -1713,26 +1728,25 @@ void select_campaign_action(uintptr_t list,uintptr_t choose,uintptr_t focused,ui
     if (projected && hub && (entered || (became_available && focused==resume)) && read(list,0,table) && read(table,0x70,select) && select)
         reinterpret_cast<void(*)(uintptr_t,uintptr_t)>(select)(list,choose);
 }
-void present_campaign_actions(uintptr_t screen,bool entered) {
-    if (!available() || !active() || !save::session().accepts_requests()) return;
+bool campaign_actions_open(uintptr_t screen) {
     int32_t state=-1;
-    if (!read(screen,0x108,state) || state!=2) return;
+    return available() && active() && save::session().accepts_requests() && read(screen,0x108,state) && state==2;
+}
+void present_campaign_actions(uintptr_t screen,bool entered) {
+    if (!campaign_actions_open(screen)) return;
     const auto snapshot=save::session().campaign_run.snapshot();
     const auto projection=menu().projection();
     const auto target=projected_continue(snapshot,projection);
     const bool projected=projection.count && projection.namespace_id==save::session().namespace_id();
     const auto row=projected ? stage_row(projection,target.stage_id) : nullptr;
-    std::string map;
-    if (target.action==ContinueAction::checkpoint) map=snapshot.confirmed.map;
-    else if (target.action==ContinueAction::restart) map=snapshot.restart_map;
-    else if (row) map=row->map;
+    const auto map=continue_map(snapshot,target.action,row);
     safe_present_save_preview(screen,map,row ? row->title : nullptr);
     if (!snapshot.checkpoint) return;
     const auto list=list_for(screen);
     uintptr_t resume=0,choose=0,focused=0;
     if (!campaign_action_widgets(screen,list,resume,choose,focused)) return;
     const bool hub=map=="game/hub/hub";
-    label_campaign_action(resume,resume_label(target.action,hub));
+    if (label_campaign_action(resume,resume_label(target.action,hub)) || entered) trace_continue(snapshot,target,false);
     label_campaign_action(choose,player_strings::menu_choose_mission);
     select_campaign_action(list,choose,focused,resume,hub,entered,projected);
 }

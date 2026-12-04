@@ -137,7 +137,7 @@ std::string recovery_history(const Snapshot& core) {
     }
     return out + "]";
 }
-std::string b_event(const save::BEvent& e) {
+std::string b_event(const save::BEvent& e,const char* confirmed_map=nullptr) {
     if(!e.sequence) return "null";
     auto out="{\"sequence\":"+std::to_string(e.sequence)+",\"at_ms\":"+std::to_string(e.at_ms)+
         ",\"operation\":"+std::to_string(e.operation)+",\"thread\":"+std::to_string(e.thread)+
@@ -145,12 +145,24 @@ std::string b_event(const save::BEvent& e) {
         std::to_string(static_cast<uint32_t>(e.status))+",\"predicate\":"+quoted(e.predicate)+",\"facts\":{";
     bool first=true;
     for(const auto& fact:e.facts) if(fact.key) { if(!first) out+=','; first=false; out+=quoted(fact.key)+":"+std::to_string(fact.value); }
-    return out+"},\"private\":{\"source\":"+std::to_string(e.source)+"}}";
+    out+="}";
+    if (confirmed_map) out+=",\"confirmed_map\":"+quoted(confirmed_map);
+    return out+",\"private\":{\"source\":"+std::to_string(e.source)+"}}";
 }
 std::string b_trace(const save::BSnapshot& s) {
     auto out="{\"sequence\":"+std::to_string(s.sequence)+",\"first_failure\":"+b_event(s.first_failure)+",\"stages\":{";
-    for(size_t i=0;i<s.stages.size();++i) { if(i) out+=','; out+=quoted(save::b_stage_names[i])+":"+b_event(s.stages[i]); }
-    return out+"}}";
+    for(size_t i=0;i<s.stages.size();++i) {
+        if(i) out+=',';
+        const auto* map=i==static_cast<size_t>(save::BStage::continue_selection) ? s.confirmed_map.data() : nullptr;
+        out+=quoted(save::b_stage_names[i])+":"+b_event(s.stages[i],map);
+    }
+    out+="},\"dispatched_jobs\":[";
+    const auto first_job=s.dispatch_count-std::min<uint64_t>(s.dispatch_count,s.dispatched_jobs.size());
+    for (uint64_t i=first_job;i<s.dispatch_count;++i) {
+        if (i!=first_job) out+=',';
+        out+=b_event(s.dispatched_jobs[i%s.dispatched_jobs.size()]);
+    }
+    return out+"]}";
 }
 std::string special_use_history(const special::UseHistory& s, uint64_t after = 0) {
     auto out = "{\"sequence\":" + std::to_string(s.sequence) +
