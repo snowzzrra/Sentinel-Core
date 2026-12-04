@@ -1628,35 +1628,54 @@ bool master_continue_request(uintptr_t request,uint32_t stage_id,std::string& de
     select_mission(projection,*row,native::checkpoint_transition().generation_after,true,(row->flags&SC_CAMPAIGN_COMPLETED)!=0);
     return true;
 }
-uint32_t room_checkpoint_stage(const save::CampaignSnapshot& snapshot) {
-    if (!snapshot.master_stage_id || snapshot.native_subtype==6) return 0;
-    if (snapshot.stage_id==1 && snapshot.map=="game/hub/hub") return 1;
+static uint32_t normal_room_stage(const save::CampaignSnapshot& snapshot) {
     const auto projection=menu().projection();
     if (projection.namespace_id!=save::session().namespace_id()) return 0;
     const auto row=stage_row(projection,snapshot.stage_id);
     const auto route=stage_route(snapshot.stage_id);
     return row && route && route->variant!=6 && snapshot.map==route->map && snapshot.map==row->map ? row->id : 0;
 }
-ContinueTarget master_for_room(const save::CampaignSnapshot& snapshot,const Projection& projection) {
-    for (uint32_t i=0;i<projection.count;++i) {
-        const auto& row=projection.rows[i];
-        const auto route=stage_route(row.id);
-        if (!route || route->variant!=6 || !(row.flags&SC_CAMPAIGN_UNLOCKED) || std::strcmp(route->map,row.map)) continue;
-        if (snapshot.master_stage_id ? row.id==snapshot.master_stage_id : snapshot.confirmed.map==route->map)
-            return {ContinueAction::master_level,row.id};
-    }
-    return {ContinueAction::choose_mission};
+uint32_t room_checkpoint_stage(const save::CampaignSnapshot& snapshot) {
+    if (snapshot.native_subtype==6)
+        return room_master_stage(snapshot.stage_id,snapshot.map) ? snapshot.stage_id : 0;
+    if (!snapshot.master_stage_id) return 0;
+    if (snapshot.stage_id==1 && snapshot.map=="game/hub/hub") return 1;
+    return normal_room_stage(snapshot);
+}
+const sc_campaign_row* master_row(const Projection& projection,uint32_t stage) {
+    const auto row=stage_row(projection,stage);
+    const auto route=stage_route(stage);
+    if (!row || !(row->flags&SC_CAMPAIGN_UNLOCKED) || !route || route->variant!=6 || std::strcmp(row->map,route->map))
+        return nullptr;
+    return row;
+}
+bool room_master_stage(uint32_t stage,const std::string& map) {
+    const auto projection=menu().projection();
+    if (projection.namespace_id!=save::session().namespace_id()) return false;
+    const auto row=master_row(projection,stage);
+    return row && map==row->map;
+}
+ContinueTarget master_for_room(const save::CampaignSnapshot& snapshot,const Projection& projection,uint32_t stage) {
+    const auto row=master_row(projection,stage);
+    if (!row) return {ContinueAction::choose_mission};
+    const auto& saved=snapshot.confirmed;
+    if (saved.has_master_checkpoint(stage) && saved.map==row->map)
+        return {ContinueAction::checkpoint,stage};
+    return {ContinueAction::master_level,stage};
+}
+ContinueTarget stage_continue(const save::CampaignSnapshot& snapshot,const Projection& projection) {
+    const auto& saved=snapshot.confirmed;
+    if (snapshot.master_stage_id) return master_for_room(snapshot,projection,snapshot.master_stage_id);
+    if (saved.subtype==6) return master_for_room(snapshot,projection,saved.id);
+    return {stage_row(projection,saved.id) ? ContinueAction::checkpoint : ContinueAction::choose_mission,saved.id};
 }
 ContinueTarget projected_continue(const save::CampaignSnapshot& snapshot,const Projection& projection) {
     const auto& saved=snapshot.confirmed;
     const bool projected=projection.count && projection.namespace_id==save::session().namespace_id();
-    if (!snapshot.master_stage_id) {
-        if (snapshot.restart_pending) return {projected ? ContinueAction::restart : ContinueAction::wait,snapshot.restart_stage_id};
-        if (!snapshot.checkpoint || saved.map=="game/hub/hub") return {ContinueAction::checkpoint,saved.id};
-        if (projected && saved.subtype!=6 && stage_row(projection,saved.id)) return {ContinueAction::checkpoint,saved.id};
-    }
+    if (snapshot.restart_pending) return {projected ? ContinueAction::restart : ContinueAction::wait,snapshot.restart_stage_id};
+    if (!snapshot.master_stage_id && (!snapshot.checkpoint || saved.map=="game/hub/hub")) return {ContinueAction::checkpoint,saved.id};
     if (!projected) return {ContinueAction::wait};
-    return master_for_room(snapshot,projection);
+    return stage_continue(snapshot,projection);
 }
 ContinueTarget continue_target(const save::CampaignSnapshot& snapshot) {
     return projected_continue(snapshot,menu().projection());

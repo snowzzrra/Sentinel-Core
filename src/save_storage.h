@@ -77,6 +77,7 @@ struct CheckpointRecord {
     uint32_t stage_id = 0;
     std::string map;
     std::vector<TransportFile> files;
+    bool master_checkpoint = false;
 };
 struct CheckpointPlan {
     CheckpointState state = CheckpointState::missing;

@@ -7,6 +7,14 @@
 #include <optional>
 
 namespace sentinel::save {
+inline std::string checkpoint_spawn_key(uint32_t subtype,std::string_view map) {
+    switch (subtype) {
+        case 1: return "campaignSpawnInfo";
+        case 2: return "missionSelectSpawnInfo_"+std::string(map);
+        case 6: return "masterLevel";
+        default: return {};
+    }
+}
 std::string campaign_contract(const storage::Descriptor&, const std::string& namespace_id);
 class Session;
 struct ProfileWrite;
@@ -26,7 +34,10 @@ struct ParserObservation {
     bool directory_read=false, prefix_read=false, native_completion=false, exact_resume=false;
 };
 struct CampaignSnapshot {
-    struct Stage { uint32_t id=0, subtype=1; std::string map; };
+    struct Stage {
+        uint32_t id=0, subtype=1; std::string map; bool master_checkpoint=false;
+        bool has_master_checkpoint(uint32_t stage_id) const { return master_checkpoint && id==stage_id; }
+    };
     Stage confirmed;
     uint32_t master_stage_id=0, menu_stage_id=0;
     uint64_t restart_sequence=0;
@@ -61,6 +72,7 @@ public:
     bool fortress_mission_pending(uint32_t& stage_id) const;
     void cancel_menu_save();
     bool restoring_mission_checkpoint() const;
+    bool restore_master_difficulty(uint32_t difficulty);
     bool final_death(uint32_t stage_id);
     bool begin_restart();
     void restart_failed(const char* reason);
@@ -104,7 +116,8 @@ private:
     bool confirm_restart();
     bool persist_restart();
     bool resume_slot_matches();
-    bool admit_resume_target(const std::string& destination,uint32_t stage_id,uint32_t subtype);
+    bool admit_resume_target(const std::string& destination,uint32_t stage_id);
+    bool admit_resume_source(const std::string& destination);
     bool resume_source_available() const;
     bool configure_resume(std::string record, storage::Result);
     void observe_receipt(const sc_save_write_snapshot&, uint64_t operation, bool terminal, bool successful);

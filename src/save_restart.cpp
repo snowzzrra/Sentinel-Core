@@ -119,12 +119,14 @@ bool Campaign::persist_restart() {
     if (lease_->publish_restart_record(false,restart_record_).ok()) return true;
     restart_failed("restart_record_write_failed"); return false;
 }
-bool Campaign::admit_resume_target(const std::string& destination,uint32_t stage_id,uint32_t subtype) {
-    if (destination.empty() && (state_.master_stage_id || state_.confirmed.subtype==6)) return reject("master_launch_required");
+bool Campaign::admit_resume_target(const std::string& destination,uint32_t stage_id) {
+    if (destination.empty()) {
+        if (state_.master_stage_id && state_.confirmed.id!=state_.master_stage_id) return reject("master_launch_required");
+        if (state_.confirmed.subtype==6 && !state_.confirmed.master_checkpoint) return reject("master_launch_required");
+    }
     if (!state_.restart_pending) return true;
-    if (restart_loading_ && destination==state_.restart_map && stage_id==state_.restart_stage_id) return true;
-    if (!restart_loading_ && subtype==6 && stage_id && stage_id==state_.master_stage_id) return true;
-    return reject("restart_required_before_resume");
+    return (restart_loading_ && destination==state_.restart_map && stage_id==state_.restart_stage_id) ||
+        reject("restart_required_before_resume");
 }
 bool Campaign::begin_restart() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);

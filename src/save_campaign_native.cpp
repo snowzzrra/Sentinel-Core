@@ -3,6 +3,7 @@
 #include "save_campaign_native.h"
 #include "fast_travel.h"
 #include "campaign_menu.h"
+#include "campaign_stages_generated.h"
 #include "campaign_menu_native.h"
 #include "save_session.h"
 #include "save_provider.h"
@@ -29,7 +30,7 @@ MH_STATUS WINAPI remove_campaign_hook(void* site) {
 hooks::HookSet campaign_hooks("save_campaign",
                               {MH_CreateHook, MH_EnableHook, disable_campaign_hook, remove_campaign_hook},
                               &session().installation, 4);
-void* campaign_originals[8]{};
+void* campaign_originals[11]{};
 uintptr_t image=0, root=0;
 bool prior_campaign=false;
 using NewGame=void(*)(uintptr_t,uint32_t,uint8_t);
@@ -324,6 +325,8 @@ campaign_menu::ContinueTarget load_target(uint32_t subtype,bool death_reload,con
     return campaign_menu::continue_target(snapshot);
 }
 bool select_load_request(campaign_menu::ContinueTarget target,uintptr_t request,std::string& destination,uint32_t& stage_id) {
+    const auto route=campaign_menu::stage_route(target.stage_id);
+    if (target.action==campaign_menu::ContinueAction::checkpoint && route && route->variant==6) return true;
     if (target.action==campaign_menu::ContinueAction::restart)
         return campaign_menu::restart_mission_request(request,destination,&stage_id);
     if (target.action!=campaign_menu::ContinueAction::master_level)
@@ -377,39 +380,51 @@ ReleaseSaveReference parser_release=nullptr;
 struct SpawnFunctor { const uintptr_t* table; uintptr_t prepared; SpawnSerialize serialize; };
 void invoke_spawn(SpawnFunctor* self,uintptr_t archive) { self->serialize(self->prepared,archive); }
 bool valid_spawn(SpawnFunctor* self) { return self->prepared && self->serialize; }
+uintptr_t campaign_serializer() {
+    uintptr_t map=0,table=0,serializer=0;
+    if (!spawn_read || !spawn_serialize || !read(root,0x50,map) || !read(map,0,table) ||
+        table!=image+0x2ab30c8 || !read(map,0xae5e0,serializer)) return 0;
+    return serializer;
+}
+bool finish_checkpoint_spawn(uintptr_t prepared,uint32_t subtype) {
+    *reinterpret_cast<uint32_t*>(prepared+0x19c0)=subtype;
+    if (subtype!=6) return true;
+    uint32_t difficulty=UINT32_MAX;
+    return read(prepared,0x196c,difficulty) && session().campaign_run.restore_master_difficulty(difficulty);
+}
 bool restore_mission_spawn(uintptr_t prepared,uintptr_t request) {
     const auto checkpoint=session().campaign_run.snapshot();
-    uintptr_t map=0,table=0,serializer=0;
-    if (!prepared || !spawn_read || !spawn_serialize || !read(root,0x50,map) ||
-        !read(map,0,table) || table!=image+0x2ab30c8 || !read(map,0xae5e0,serializer) || !serializer) return false;
-    const std::string key_text="missionSelectSpawnInfo_"+checkpoint.map;
+    const auto serializer=campaign_serializer();
+    if (!prepared || !serializer) return false;
+    const auto key_text=checkpoint_spawn_key(checkpoint.native_subtype,checkpoint.map);
     NativeString key{};
     if (!read(request,0,key.vtable)) return false;
     key.data=const_cast<char*>(key_text.c_str()); key.length=static_cast<int32_t>(key_text.size());
     key.capacity_flags=0x40000000u|static_cast<uint32_t>(key_text.size()+1);
     const uintptr_t callbacks[]={0,reinterpret_cast<uintptr_t>(invoke_spawn),reinterpret_cast<uintptr_t>(valid_spawn)};
     SpawnFunctor functor{callbacks,prepared,spawn_serialize};
+    // the native layer reader appends to the list; the checkpoint contains the complete active set
+    if (checkpoint.native_subtype==6) *reinterpret_cast<int32_t*>(prepared+0x1950)=0;
     const bool restored=spawn_read(serializer,reinterpret_cast<uintptr_t>(&functor),reinterpret_cast<uintptr_t>(&key),2);
     std::string restored_map,checkpoint_name;
     const bool same=restored && name(prepared,0x10,restored_map) && restored_map==checkpoint.map;
     name(prepared,0x10d0,checkpoint_name);
     session().btrace.record(BStage::parser,same?BStatus::succeeded:BStatus::refused,"native_mission_checkpoint_restore",0,
         {{"restored",restored},{"map_equal",same},{"subtype",checkpoint.native_subtype},{"checkpoint_name_bytes",checkpoint_name.size()}});
-    if (!same) return false;
-    *reinterpret_cast<uint32_t*>(prepared+0x19c0)=checkpoint.native_subtype;
-    return true;
+    return same && finish_checkpoint_spawn(prepared,checkpoint.native_subtype);
 }
 bool prepare_checkpoint_request(uintptr_t request) {
     const auto checkpoint=session().campaign_run.snapshot();
-    if (!assign_request_map(request,checkpoint.map)) {
+    const bool master=checkpoint.native_subtype==6;
+    if (!(master ? campaign_menu::checkpoint_request(request,checkpoint.stage_id) : assign_request_map(request,checkpoint.map))) {
         session().campaign_run.refuse("native_resume_request_map_failed",BStage::parser); return false;
     }
-    *reinterpret_cast<uint32_t*>(request+0x98)=2;
+    if (!master) *reinterpret_cast<uint32_t*>(request+0x98)=2;
     return true;
 }
 bool restore_enemies(uint64_t result,bool metadata_only) {
     const auto campaign=session().campaign_run.snapshot();
-    return !result && !metadata_only && !campaign.restart_pending && campaign.native_subtype!=6 && expanded::recipe_checkpoint_enabled();
+    return !result && !metadata_only && !campaign.restart_pending && expanded::recipe_checkpoint_enabled();
 }
 static const char* enemy_restore_reason(uintptr_t map, uintptr_t table, uintptr_t serializer) {
     if (!map) return "map_unreadable";
@@ -661,22 +676,200 @@ void campaign_change_end(CampaignTransition& transition) {
     const auto observed=session().campaign_run.snapshot();
     if (observed.map_active) campaign_menu::menu().loaded(observed.map.c_str(),observed.stage_id);
 }
-void campaign_checkpoint_boundary(CampaignTransition transition) {
+static void campaign_checkpoint_boundary(CampaignTransition transition,bool full_checkpoint) {
     if (!session().campaign_run.enabled()) return;
-    // Reached only from the exact SaveGame -> mode1 factory call. SaveGame has
-    // already checked map::IsRunning and native user/slot readiness. Cutscene
-    // player control and diagnostic publication are not writer prerequisites.
     transition.state_read=read(root,0x44,transition.game); map_facts(transition);
-    const auto stage=campaign_menu::room_checkpoint_stage(session().campaign_run.snapshot());
+    const auto campaign=session().campaign_run.snapshot();
+    const auto stage=campaign.native_subtype!=6 || full_checkpoint ? campaign_menu::room_checkpoint_stage(campaign) : 0;
     const auto ready=session().campaign_run.checkpoint_ready(transition,stage);
     commands::diagnostic_trace("AP_CHECKPOINT stage=checkpoint_trigger ready=%d generation=%llu state_read=%d map_read=%d difficulty_read=%d",
         ready, static_cast<unsigned long long>(transition.generation_after), transition.state_read, transition.map_read, transition.difficulty_read);
+}
+namespace {
+bool owned_campaign_slot(const CampaignSnapshot& campaign) {
+    ProfileChoice choice{};
+    return campaign.enabled && session().accepts_requests() && session().profile_choice(choice) &&
+        choice.index==0 && campaign.slot==choice.name.data();
+}
+bool active_stage(uintptr_t map,const CampaignSnapshot& campaign) {
+    uintptr_t current=0; uint32_t game=0;
+    if (!read(root,0x44,game) || game!=SC_GAME_IN_GAME || !read(root,0x50,current) || current!=map) return false;
+    std::string actual;
+    uint32_t subtype=0;
+    return name(map,0x9a060,actual) && actual==campaign.map && read(map,0x19c8,subtype) &&
+        subtype==campaign.native_subtype && campaign.stage_id && campaign_menu::descriptor_stage(map+8,actual,subtype)==campaign.stage_id;
+}
+bool room_master(const CampaignSnapshot& campaign) {
+    return campaign.native_subtype==6 && campaign_menu::room_checkpoint_stage(campaign)==campaign.stage_id;
+}
+bool owned_active_stage(uintptr_t map,const CampaignSnapshot& campaign) {
+    return owned_campaign_slot(campaign) && active_stage(map,campaign);
+}
+bool selected_master(uintptr_t destination,const CampaignSnapshot& campaign) {
+    std::string map;
+    if (!campaign.menu_stage_id || !name(destination,0x10,map)) return false;
+    return campaign_menu::room_master_stage(campaign.menu_stage_id,map);
+}
+bool is_master_map(uintptr_t map) {
+    uint32_t subtype=0;
+    return read(map,0x19c8,subtype) && subtype==6;
+}
+bool request_slot_matches(uintptr_t request,const CampaignSnapshot& campaign) {
+    std::string slot;
+    return name(request,0,slot) && slot==campaign.slot;
+}
+bool master_save_slot(uintptr_t map,uintptr_t native_slot,const CampaignSnapshot& campaign) {
+    return owned_active_stage(map,campaign) && room_master(campaign) && request_slot_matches(native_slot,campaign);
+}
+bool queued_slot_matches(uintptr_t name,const CampaignSnapshot& campaign) {
+    char slot[32]{};
+    if (campaign.slot.empty() || campaign.slot.size()>=sizeof(slot)) return false;
+    const auto size=campaign.slot.size()+1;
+    return !memory.copy(name,slot,size).reason && !std::memcmp(slot,campaign.slot.c_str(),size);
+}
+void set_queued_persistence(uintptr_t map,uintptr_t name,bool requested) {
+    uint8_t stored=0;
+    if (!is_master_map(map) || !read(map,0x1a89,stored)) return;
+    const auto campaign=session().campaign_run.snapshot();
+    const bool keep=requested && !stored && master_save_slot(map,map+0x1a28,campaign) && queued_slot_matches(name,campaign);
+    if (keep) *reinterpret_cast<uint8_t*>(map+0x1a89)=1;
+    session().btrace.record(BStage::queued_persist,BStatus::succeeded,keep ? "kept" : "vanilla",campaign.checkpoint,
+        {{"stage",campaign.stage_id},{"requested",requested}});
+}
+using QueueCheckpoint=uint64_t(*)(uintptr_t,uintptr_t,uint8_t,uint8_t,uint8_t,uint8_t);
+uint64_t queue_checkpoint_entry(uintptr_t map,uintptr_t name,uint8_t persist,uint8_t start,uint8_t checkpoint,uint8_t flags) {
+    const auto lease=campaign_hooks.enter(10);
+    __try {
+        const auto result=reinterpret_cast<QueueCheckpoint>(lease.original)(map,name,persist,start,checkpoint,flags);
+        if (lease.committed && (result&0xff)) set_queued_persistence(map,name,persist!=0);
+        return result;
+    } __finally { campaign_hooks.leave(lease); }
+}
+bool next_map_persist(uintptr_t map) {
+    uintptr_t setting=0;
+    int32_t mode=0;
+    uint8_t inhibited=0;
+    if (!read(image+0x45f5d80,0,setting) || !read(setting,8,mode) || !read(map,0x19d0,inhibited)) return false;
+    return mode!=0 || !inhibited;
+}
+void set_transition_persistence(uintptr_t job_request) {
+    uintptr_t destination=0,map=0;
+    uint32_t supplied=0;
+    // the first NextMap job copy keeps its destination descriptor immediately before the request
+    if (!read(job_request-sizeof(uintptr_t),0,destination) || !read(destination,0x19c0,supplied) || supplied!=6) return;
+    read(image+0x45f7370,0,map);
+    const auto campaign=session().campaign_run.snapshot();
+    const bool owned=owned_active_stage(map,campaign) && request_slot_matches(job_request,campaign);
+    const bool keep=owned && (room_master(campaign) || selected_master(destination,campaign)) && next_map_persist(map);
+    if (keep) *reinterpret_cast<uint8_t*>(job_request+0x61)=1;
+    session().btrace.record(BStage::next_map_persist,BStatus::succeeded,keep ? "kept" : "vanilla",campaign.checkpoint,
+        {{"stage",campaign.stage_id},{"selected_stage",campaign.menu_stage_id}});
+}
+using CopySaveRequest=uintptr_t(*)(uintptr_t,uintptr_t);
+uintptr_t copy_save_request_entry(uintptr_t destination,uintptr_t source) {
+    const auto lease=campaign_hooks.enter(8);
+    __try {
+        const auto result=reinterpret_cast<CopySaveRequest>(lease.original)(destination,source);
+        if (lease.committed && reinterpret_cast<uintptr_t>(_ReturnAddress())==image+0x66df89)
+            set_transition_persistence(destination);
+        return result;
+    } __finally { campaign_hooks.leave(lease); }
+}
+struct ImportedRecords {
+    std::array<BFact,5> sizes{{
+        {"playerGameData_0_1_2",-1},{"playerCheckpointData_0_2_2",-1},{"inventoryGameData_0_1_2",-1},
+        {"inventoryCheckpointData_0_2_2",-1},{"inventoryAmmoCount_0_2_2",-1}}};
+};
+using EncodedSize=int32_t(*)(uintptr_t);
+EncodedSize encoded_size=nullptr;
+void record_import_size(uintptr_t record,ImportedRecords& records) {
+    const auto& key=*reinterpret_cast<const NativeString*>(record);
+    if (key.length<1 || key.length>40 || !key.data) return;
+    const std::string_view name(key.data,static_cast<size_t>(key.length));
+    for (auto& fact:records.sizes) {
+        if (name!=fact.key) continue;
+        const auto data=*reinterpret_cast<const uint8_t*>(record+0x30) ?
+            *reinterpret_cast<const uintptr_t*>(record+0x38) : record+0x31;
+        fact.value=encoded_size(data);
+        break;
+    }
+}
+void imported_sizes(uintptr_t serializer,uint64_t result,ImportedRecords& records) {
+    int32_t count=0;
+    // the disabled importer returns its cvar pointer with al cleared and leaves the previous table intact
+    if (result>1 || !read(serializer,0x114018,count) || count<0 || count>0x1800) return;
+    for (int32_t i=0;i<count;++i) record_import_size(serializer+0x78018+i*0x68,records);
+}
+using ImportStream=uint64_t(*)(uintptr_t,uintptr_t);
+BStage import_caller(uintptr_t rva) {
+    switch (rva) {
+        case 0x69a04f: return BStage::parser_stream;
+        case 0x661df0: return BStage::map_create_stream;
+        case 0x6d30bd: return BStage::map_load_stream;
+        default: return BStage::count;
+    }
+}
+const char* import_source(BStage path,uintptr_t stream) {
+    if (path==BStage::parser_stream) return "incoming";
+    uintptr_t files=0,retained=0;
+    if (!read(root,0x88,files) || (files && !read(files,0,retained))) return "unreadable";
+    return stream==retained ? "retained" : "incoming";
+}
+void trace_import(BStage path,uintptr_t stream,uint64_t result,const ImportedRecords& records) {
+    const auto campaign=session().campaign_run.snapshot();
+    session().btrace.record_fields(path,(result&0xff) ? BStatus::succeeded : BStatus::pending,
+        import_source(path,stream),campaign.checkpoint,records.sizes.data(),records.sizes.size(),stream);
+}
+uint64_t import_stream_entry(uintptr_t serializer,uintptr_t stream) {
+    const auto lease=campaign_hooks.enter(9);
+    __try {
+        const auto result=reinterpret_cast<ImportStream>(lease.original)(serializer,stream);
+        const auto path=import_caller(reinterpret_cast<uintptr_t>(_ReturnAddress())-image);
+        if (lease.committed && path!=BStage::count) {
+            ImportedRecords records{};
+            imported_sizes(serializer,result,records);
+            trace_import(path,stream,result,records);
+        }
+        return result;
+    } __finally { campaign_hooks.leave(lease); }
+}
+bool provider_master_checkpoint(SaveFuture** out,SaveReference* data) {
+    const auto reference=reinterpret_cast<uintptr_t>(data);
+    uintptr_t job=0,request=0;
+    // this provider call passes rsp+38 as its reference and keeps the job at rsp+30
+    if (reinterpret_cast<uintptr_t>(out)!=reference+0x20 || !read(reference-8,0,job) || !read(job,8,request)) return false;
+    uint8_t checkpoint=0,reuse_stream=0,slot_details=0;
+    return read(request,0x64,checkpoint) && checkpoint && read(request,0x66,reuse_stream) && !reuse_stream &&
+        read(request,0x6a,slot_details) && !slot_details;
+}
+bool factory_persist_eligible(uintptr_t request,bool leaving) {
+    // both callers keep the sampled mode, inhibition and cvar below the stack request
+    const auto fields=request-(leaving ? 0x3d0 : 0x50);
+    uint8_t mode_five=0,inhibited=0,argument=0;
+    int32_t cvar=0;
+    if (!read(fields,0,mode_five) || !read(fields,1,inhibited) ||
+        !read(fields,leaving ? 8 : 0x28,cvar) || !read(request,0x63,argument)) return false;
+    return (!mode_five || argument) && (cvar || !inhibited);
+}
+void check_factory_persistence(uintptr_t caller,uintptr_t request) {
+    const auto rva=caller-image;
+    if (rva!=0x674744 && rva!=0x674bac) return;
+    uintptr_t map=0;
+    if (!read(image+0x45f7370,0,map) || !is_master_map(map)) return;
+    const auto campaign=session().campaign_run.snapshot();
+    const bool leaving=rva==0x674bac;
+    const bool keep=master_save_slot(map,request,campaign) && factory_persist_eligible(request,leaving);
+    if (keep) *reinterpret_cast<uint8_t*>(request+0x61)=1;
+    session().btrace.record(leaving ? BStage::leave_persist : BStage::save_game_persist,
+        BStatus::succeeded,keep ? "kept" : "vanilla",campaign.checkpoint,{{"stage",campaign.stage_id}});
+}
 }
 SaveReference* campaign_save_factory(uintptr_t caller,uintptr_t expected_caller,uintptr_t manager,
         SaveReference* out,uint32_t user,uintptr_t request,NativeSaveFactory original) {
     if (session().campaign_run.enabled()) session().btrace.record(BStage::checkpoint_factory,BStatus::entered,"native_campaign_factory_enter",0,
         {{"caller_equal",caller==expected_caller},{"out_present",out!=nullptr},{"request_present",request!=0},{"manager_present",manager!=0}},request);
-    if (caller==expected_caller) campaign_checkpoint_boundary(native::checkpoint_transition());
+    if (session().campaign_run.enabled()) check_factory_persistence(caller,request);
+    if (caller==expected_caller) campaign_checkpoint_boundary(native::checkpoint_transition(),false);
     const auto result=native_save_factory(session().native_writes,caller,expected_caller,manager,out,user,request,original);
     if (session().campaign_run.enabled()) session().btrace.record(BStage::checkpoint_factory,BStatus::succeeded,"native_campaign_factory_returned",0,
         {{"caller_equal",caller==expected_caller},{"result_present",result!=nullptr},{"result_out_equal",result==out}},reinterpret_cast<uintptr_t>(out));
@@ -684,14 +877,11 @@ SaveReference* campaign_save_factory(uintptr_t caller,uintptr_t expected_caller,
 }
 SaveFuture** campaign_write_provider(uintptr_t caller, engine::Memory& source_memory, uintptr_t provider,
         SaveFuture** out, uintptr_t identity, SaveReference* data, const WriteCalls& calls) {
-    // Both SaveGame(mode1) and the queued checkpoint(mode0) reach this native
-    // SaveGameSlot continuation AFTER world/PROFILE serialization. Its checked
-    // provider call owns this exact SaveData reference; no TLS from the earlier
-    // factory, newest-write lookup or diagnostic sample crosses the native job.
+    // both native save modes pass their serialized SaveData reference to this provider call
     const bool checkpoint = caller == calls.image_base + 0x14897c3;
     if (session().campaign_run.enabled()) session().btrace.record(BStage::checkpoint_factory,BStatus::entered,"campaign_provider_continuation_enter",0,
         {{"caller_equal",checkpoint},{"reference_present",data!=nullptr},{"provider_present",provider!=0},{"out_present",out!=nullptr}},reinterpret_cast<uintptr_t>(data));
-    if (checkpoint) campaign_checkpoint_boundary(native::checkpoint_transition());
+    if (checkpoint) campaign_checkpoint_boundary(native::checkpoint_transition(),provider_master_checkpoint(out,data));
     const auto result=write_scoped(session(), source_memory, provider, out, identity, data, calls, checkpoint);
     if (session().campaign_run.enabled()) session().btrace.record(BStage::checkpoint_factory,BStatus::succeeded,"campaign_provider_continuation_returned",0,
         {{"caller_equal",checkpoint},{"result_present",result!=nullptr},{"result_out_equal",result==out},
@@ -736,15 +926,28 @@ bool install_campaign_hooks(const engine::Binding& binding,HANDLE stop) {
     const auto targets=campaign_targets(image);
     for (unsigned i=0;i<targets.size();++i)
         if (native::validate_recorded(session().installation,memory,binding.image,targets[i],stop,GetTickCount64()+3000,4,i)) return false;
+    const native::Target master_targets[]={
+        native::target_from_hex(image+0x65b070,"48895c2408574883ec20488bda488bf9e85becd9ff488d5330488d4f30e84eec"),
+        native::target_from_hex(image+0x55cb80,"405641564883ec78488b05491ec5034833c44889442450488b0512b308044c8b"),
+        native::target_from_hex(image+0x6a36e0,"48895c2420565741564883ec4080b914e60a0000488bf2410fb6d9488bf9450f"),
+        native::target_from_hex(image+0x559ac0,"48895c241048896c24185657415441554157b830200000e8c4223102482be048")};
+    constexpr unsigned master_ids[]={15,16,18,19};
+    for (unsigned i=0;i<std::size(master_targets);++i)
+        if (native::validate_recorded(session().installation,memory,binding.image,master_targets[i],stop,GetTickCount64()+3000,4,master_ids[i])) return false;
     void* detours[] = {reinterpret_cast<void*>(new_game_entry),      reinterpret_cast<void*>(new_internal_entry),
                        reinterpret_cast<void*>(load_game_entry),     reinterpret_cast<void*>(parse_game_entry),
                        reinterpret_cast<void*>(set_cvar_entry),      reinterpret_cast<void*>(campaign_action_entry),
                        reinterpret_cast<void*>(campaign_pump_entry), reinterpret_cast<void*>(devmenu_command_entry)};
     constexpr unsigned hooked[]={0,1,2,3,4,5,10,11};
-    hooks::HookSpec specs[8]{};
+    hooks::HookSpec specs[std::size(campaign_originals)]{};
     for (unsigned i = 0; i < 8; ++i)
         specs[i] = {targets[hooked[i]].address, detours[i], &campaign_originals[i], hooked[i],
                     static_cast<uint32_t>(targets[hooked[i]].address - image)};
+    void* master_detours[]={reinterpret_cast<void*>(copy_save_request_entry),reinterpret_cast<void*>(import_stream_entry),
+        reinterpret_cast<void*>(queue_checkpoint_entry)};
+    for (unsigned i=0;i<std::size(master_detours);++i)
+        specs[8+i]={master_targets[i].address,master_detours[i],&campaign_originals[8+i],master_ids[i],
+            static_cast<uint32_t>(master_targets[i].address-image)};
     original_new = HookOriginal<campaign_hooks, 0, NewGame>::call;
     original_internal = HookOriginal<campaign_hooks, 1, NewInternal>::call;
     original_load = HookOriginal<campaign_hooks, 2, LoadGame>::call;
@@ -757,6 +960,7 @@ bool install_campaign_hooks(const engine::Binding& binding,HANDLE stop) {
     set_integer=reinterpret_cast<SetInteger>(targets[6].address); selected_slot=reinterpret_cast<SelectedSlot>(targets[7].address);
     select_slot=reinterpret_cast<SelectSlot>(targets[8].address); main_menu=reinterpret_cast<Menu>(targets[9].address);
     spawn_read=reinterpret_cast<SpawnRead>(targets[12].address); spawn_serialize=reinterpret_cast<SpawnSerialize>(targets[13].address);
+    encoded_size=reinterpret_cast<EncodedSize>(master_targets[3].address);
     return campaign_hooks.install(specs, stop);
 }
 #ifdef SC_NATIVE_TESTING

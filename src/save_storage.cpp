@@ -1135,14 +1135,22 @@ bool checkpoint_stage(std::string_view& text,CheckpointRecord& record) {
     if (subtype==6 && !record.stage_id) return false;
     return true;
 }
-bool checkpoint_header(std::string_view& text, CheckpointRecord& record, uint64_t& count) {
+static bool checkpoint_identity(std::string_view& text, CheckpointRecord& record) {
     std::string_view part;
     if (!line(text, "checkpoint=", part) || !number64(part, record.number) || !record.number || !line(text, "map=", part) || !transport_name(part))
         return false;
     record.map = part;
-    if (!checkpoint_stage(text,record)) return false;
-    if (!line(text, "files=", part) || !number64(part, count) || !count || count > 64) return false;
-    return true;
+    return checkpoint_stage(text,record);
+}
+bool checkpoint_header(std::string_view& text, CheckpointRecord& record, uint64_t& count) {
+    if (!checkpoint_identity(text,record)) return false;
+    constexpr std::string_view master = "master_checkpoint=1\n";
+    if (record.subtype == 6 && text.substr(0,master.size()) == master) {
+        record.master_checkpoint = true;
+        text.remove_prefix(master.size());
+    }
+    std::string_view part;
+    return line(text,"files=",part) && number64(part,count) && count && count<=64;
 }
 Result parse_checkpoint(std::string_view text, std::string_view contract, std::string_view directory, CheckpointRecord& out) {
     out = {};

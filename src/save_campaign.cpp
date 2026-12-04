@@ -117,7 +117,14 @@ bool Campaign::refresh_checkpoint() {
 }
 bool Campaign::restoring_mission_checkpoint() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    return state_.enabled && state_.native_subtype==2 && mission_destination_.empty() && !restart_loading_;
+    return state_.enabled && (state_.native_subtype==2 || (state_.native_subtype==6 && state_.confirmed.master_checkpoint)) &&
+        mission_destination_.empty() && !restart_loading_;
+}
+bool Campaign::restore_master_difficulty(uint32_t difficulty) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    state_.loaded_difficulty=difficulty;
+    return difficulty==options_.difficulty || reject("loaded_difficulty_contradicts_slot_options",
+        {{"actual",difficulty},{"expected",options_.difficulty}});
 }
 CampaignSnapshot Campaign::snapshot() const { std::lock_guard<std::recursive_mutex> lock(mutex_); return state_; }
 bool Campaign::reject(const char* reason,std::initializer_list<BFact> facts) {
@@ -220,22 +227,25 @@ bool Campaign::resume_source_available() const {
         state_.map_active && !menu_save_pending_)) && menu_source_confirmed() && !map_pending_;
     return first || menu;
 }
-bool Campaign::begin_resume(const std::string& mission_destination,uint32_t stage_id,uint32_t variant) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!state_.enabled) return true;
-    if (!admit_resume_target(mission_destination,stage_id,variant)) return false;
+bool Campaign::admit_resume_source(const std::string& destination) {
     diagnostic_stage_=BStage::resume;
     owner_->btrace.record(diagnostic_stage_,BStatus::entered,"resume_selection_validate",0,
         {{"accepting",owner_->accepts_requests()},{"resumed",state_.resumed},{"initiated",initiated_},
          {"checkpoint_exists",checkpoint_exists_},{"expected_files",expected_.size()}});
-    if (menu_save_source_==MenuSaveSource::active_fortress && mission_destination.empty()) {
+    if (menu_save_source_==MenuSaveSource::active_fortress && destination.empty()) {
         owner_->btrace.record(diagnostic_stage_,BStatus::blocked,"mission_destination_missing",state_.operation);
         return false;
     }
     if (!owner_->accepts_requests() || !resume_source_available() || !checkpoint_exists_ || expected_.empty())
         return reject("explicit_resume_source_required",{{"accepting",owner_->accepts_requests()},{"resumed",state_.resumed},
             {"initiated",initiated_},{"checkpoint_exists",checkpoint_exists_},{"expected_files",expected_.size()}});
-    if (!resume_slot_matches() || (stage_id!=state_.menu_stage_id && !remember_master_launch(stage_id))) return false;
+    return resume_slot_matches();
+}
+bool Campaign::begin_resume(const std::string& mission_destination,uint32_t stage_id,uint32_t variant) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!state_.enabled) return true;
+    if (!admit_resume_target(mission_destination,stage_id) || !admit_resume_source(mission_destination)) return false;
+    if (stage_id!=state_.menu_stage_id && !remember_master_launch(stage_id)) return false;
     state_.menu_stage_id=0;
     initiated_=true; menu_active_=false; state_.resumed=true; state_.phase="resume_requested";
     menu_save_pending_=false;
@@ -320,8 +330,10 @@ bool Campaign::allow_access(uintptr_t data,const std::string& directory,bool wri
     return true;
 }
 void Campaign::capture_write_stage() {
+    const bool master=state_.native_subtype==6 && state_.stage_id &&
+        (gameplay_checkpoint_stage_==state_.stage_id || state_.confirmed.has_master_checkpoint(state_.stage_id));
     write_stage_=menu_save_pending_ && menu_active_ ? state_.confirmed :
-        CampaignSnapshot::Stage{state_.stage_id,state_.native_subtype,state_.map};
+        CampaignSnapshot::Stage{state_.stage_id,state_.native_subtype,state_.map,master};
     // a fortress mission presave can report the same map and generation as gameplay
     clear_master_on_commit_=state_.master_stage_id && !menu_save_pending_ && gameplay_checkpoint_stage_ &&
         gameplay_checkpoint_stage_==write_stage_.id && state_.checkpoint_boundary.generation_after!=master_launch_generation_;
@@ -358,7 +370,7 @@ std::vector<SdkFileWrite> Campaign::readback_baseline(uint64_t operation) const 
 std::string Campaign::checkpoint_text(const SdkWriteObservation& observation) const {
     std::string value=contract_+"checkpoint="+std::to_string(state_.checkpoint)+"\nmap="+write_stage_.map+
         "\nsubtype="+std::to_string(write_stage_.subtype)+"\nstage="+std::to_string(write_stage_.id)+
-        "\nfiles="+std::to_string(observation.payloads.size())+"\n";
+        (write_stage_.master_checkpoint ? "\nmaster_checkpoint=1" : "")+"\nfiles="+std::to_string(observation.payloads.size())+"\n";
     for (const auto& f:observation.payloads) value+="file="+std::string(f.name.data())+","+std::to_string(f.size)+","+hex(f.sha256)+"\n";
     return value+"state=native_saved_readback_verified\n";
 }
@@ -389,7 +401,7 @@ bool Campaign::parse_checkpoint(std::string_view value) {
     }
     state_.checkpoint=record.number; state_.map=record.map; state_.native_subtype=record.subtype;
     state_.stage_id=record.stage_id;
-    state_.confirmed={record.stage_id,record.subtype,record.map};
+    state_.confirmed={record.stage_id,record.subtype,record.map,record.master_checkpoint};
     expected_.clear();
     for (const auto& file:record.files) {
         SdkFileWrite native{}; const auto name=directory_+"/"+file.name;

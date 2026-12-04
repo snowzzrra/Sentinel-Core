@@ -15,6 +15,7 @@ struct ContinueTarget { ContinueAction action; uint32_t stage_id=0; };
 ContinueTarget continue_target(const save::CampaignSnapshot&);
 bool master_continue_request(uintptr_t request,uint32_t stage_id,std::string& destination);
 uint32_t room_checkpoint_stage(const save::CampaignSnapshot&);
+bool room_master_stage(uint32_t stage,const std::string& map);
 // check the bindings before the domain hooks patch shared functions
 bool install(const engine::Binding&,HANDLE stop);
 bool validate_native_targets(save::Installation&,engine::Memory&,const engine::Image&,

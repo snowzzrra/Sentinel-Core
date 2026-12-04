@@ -2,6 +2,7 @@
 #include "enemy_checkpoint_native.h"
 #include "native_target.h"
 #include "save_collector.h"
+#include "save_campaign.h"
 #include "commands_native.h"
 #include <MinHook.h>
 #include "engine/hooks/hook_set.h"
@@ -125,13 +126,16 @@ void read_archive(ReadFunctor* self, uintptr_t archive) {
 }
 bool recipe_checkpoint_enabled() { return checkpoint_enabled.load(std::memory_order_acquire); }
 void stop_recipe_checkpoint() { checkpoint_enabled.store(false, std::memory_order_release); }
+static std::string recipe_spawn_key(uint32_t subtype,std::string_view map) {
+    if (map.empty() || map.size()>191 || map.find('\0')!=map.npos) return {};
+    return save::checkpoint_spawn_key(subtype,map);
+}
 bool read_recipe_checkpoint(uintptr_t serializer, std::string_view map, uint32_t native_subtype) {
     if (!recipe_checkpoint_enabled() || !calls.restore) return true;
-    if (!serializer || map.empty() || map.size() > 191 || map.find('\0') != map.npos ||
-         (native_subtype != 1 && native_subtype != 2)) {
+    const auto key_text=recipe_spawn_key(native_subtype,map);
+    if (!serializer || key_text.empty()) {
         commands::diagnostic_trace("AP_CHECKPOINT stage=enemy_restore result=failed reason=invalid_context subtype=%u", native_subtype); return false;
     }
-    const auto key_text = native_subtype == 1 ? std::string("campaignSpawnInfo") : "missionSelectSpawnInfo_" + std::string(map);
     save::NativeString key{};
     construct_string(&key); const auto table = key.vtable; destroy_string(&key);
     key = {table, const_cast<char*>(key_text.c_str()), static_cast<int32_t>(key_text.size()),
