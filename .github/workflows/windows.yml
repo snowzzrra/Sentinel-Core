@@ -81,8 +81,11 @@ jobs:
         if errorlevel 1 exit /b 1
     - name: Qualify release distribution
       if: inputs.version != ''
+      shell: cmd
       run: |
-        python tools\qualify_distribution.py --output build\distribution\candidate --commit "$env:SELECTED_COMMIT" --version "$env:SELECTED_VERSION" --tag "$env:SELECTED_TAG"
+        call "%SC_VCVARS%"
+        if errorlevel 1 exit /b 1
+        python tools\qualify_distribution.py --output build\distribution\candidate --commit "%SELECTED_COMMIT%" --version "%SELECTED_VERSION%" --tag "%SELECTED_TAG%"
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: sentinel-runtime
