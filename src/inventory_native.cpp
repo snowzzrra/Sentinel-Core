@@ -39,6 +39,12 @@ uint8_t read_capacity_perks(uintptr_t perks, uintptr_t perk_type, const char* fa
         if (reinterpret_cast<uint8_t (*)(uintptr_t, uintptr_t)>(image_base + 0xfe37f0)(perks, decl))
             active |= 1u << stage;
     }
+    if (index == 2) {
+        // ammo perks never move the suit host's +0x320, so the perk prefix is the ammo level
+        int level = 0;
+        while (level < 4 && (available & (1u << level))) ++level;
+        return capacity_stage(available, active, level);
+    }
     // givePlayerPerk updates the perk component and suit host without acquiring a Crystal UI node.
     return capacity_stage(available, active, *reinterpret_cast<const int*>(host + 0x318 + 4 * index));
 }
@@ -52,6 +58,7 @@ uint8_t read_capacity(uintptr_t p, uintptr_t inv, uintptr_t type, uintptr_t perk
             if (count < 0 || count > 4096 || (count && !*reinterpret_cast<const uintptr_t*>(perks + offset)))
                 return SC_INVENTORY_UNKNOWN_TIER;
         }
+        if (index == 2) return read_capacity_perks(perks, perk_type, family, 0, index);
         const char* host_path = "abilities/environmentsuit";
         const auto host_decl = reinterpret_cast<uintptr_t(*)(uintptr_t, const char*, int)>(
             image_base + 0x17aa5d0)(type, host_path, 1);
