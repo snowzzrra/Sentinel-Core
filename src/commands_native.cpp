@@ -78,6 +78,24 @@ static void refill_command(const sc_command_request& request, sc_command_result&
     return;
 }
 
+constexpr std::string_view fortress_phase_prefix = "ai_ScriptCmdEnt ap_fortress_phase_";
+constexpr std::string_view fortress_activate = " activate";
+constexpr char fortress_activator[] = " player1";
+using FortressCommand = char[fortress_phase_prefix.size() + 1 + fortress_activate.size() + sizeof(fortress_activator)];
+
+// fortress phase targets need player1 as activator
+static const char* fortress_dispatch_text(const sc_command_request& request, FortressCommand& command) {
+    const std::string_view text(request.text);
+    const size_t digit = fortress_phase_prefix.size();
+    if (request.kind != SC_COMMAND_ACTIVATE || text.size() != digit + 1 + fortress_activate.size() ||
+        text.substr(0, digit) != fortress_phase_prefix || text.substr(digit + 1) != fortress_activate ||
+        text[digit] < '0' || text[digit] > '7')
+        return request.text;
+    std::memcpy(command, text.data(), text.size());
+    std::memcpy(command + text.size(), fortress_activator, sizeof(fortress_activator));
+    return command;
+}
+
 void execute_native(const sc_command_request& request, sc_command_result& result, uintptr_t player) {
     if (!available()) { result.outcome = SC_COMMAND_UNAVAILABLE; return; }
     if (!player && request.kind <= SC_COMMAND_CRUCIBLE_REFILL) { result.outcome = SC_COMMAND_NO_PLAYER; return; }
@@ -95,20 +113,8 @@ void execute_native(const sc_command_request& request, sc_command_result& result
         memory.copy(system, &table, sizeof(table)).reason || table != image_base + command_vtable) {
         result.outcome = SC_COMMAND_UNAVAILABLE; return;
     }
-    constexpr std::string_view phase_prefix = "ai_ScriptCmdEnt ap_fortress_phase_";
-    constexpr std::string_view activate = " activate";
-    constexpr char activator[] = " player1";
-    const std::string_view text(request.text);
-    const char* dispatch_text = request.text;
-    char fortress_command[phase_prefix.size() + 1 + activate.size() + sizeof(activator)];
-    if (request.kind == SC_COMMAND_ACTIVATE && text.size() == phase_prefix.size() + 1 + activate.size() &&
-        text.substr(0, phase_prefix.size()) == phase_prefix && text.substr(phase_prefix.size() + 1) == activate &&
-        text[phase_prefix.size()] >= '0' && text[phase_prefix.size()] <= '7') {
-        // fortress phase targets need player1 as activator
-        std::memcpy(fortress_command, text.data(), text.size());
-        std::memcpy(fortress_command + text.size(), activator, sizeof(activator));
-        dispatch_text = fortress_command;
-    }
+    FortressCommand fortress_command{};
+    const char* dispatch_text = fortress_dispatch_text(request, fortress_command);
     result.native_exception = dispatch_safely(system, dispatch_text);
     if (result.native_exception) ready.store(false, std::memory_order_release);
     result.outcome = result.native_exception ? SC_COMMAND_NATIVE_FAILED : SC_COMMAND_DISPATCHED;
