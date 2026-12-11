@@ -5,6 +5,7 @@
 #include "special.h"
 #include <atomic>
 #include <cstring>
+#include <string_view>
 
 namespace sentinel::commands {
 namespace {
@@ -94,7 +95,21 @@ void execute_native(const sc_command_request& request, sc_command_result& result
         memory.copy(system, &table, sizeof(table)).reason || table != image_base + command_vtable) {
         result.outcome = SC_COMMAND_UNAVAILABLE; return;
     }
-    result.native_exception = dispatch_safely(system, request.text);
+    constexpr std::string_view phase_prefix = "ai_ScriptCmdEnt ap_fortress_phase_";
+    constexpr std::string_view activate = " activate";
+    constexpr char activator[] = " player1";
+    const std::string_view text(request.text);
+    const char* dispatch_text = request.text;
+    char fortress_command[phase_prefix.size() + 1 + activate.size() + sizeof(activator)];
+    if (request.kind == SC_COMMAND_ACTIVATE && text.size() == phase_prefix.size() + 1 + activate.size() &&
+        text.substr(0, phase_prefix.size()) == phase_prefix && text.substr(phase_prefix.size() + 1) == activate &&
+        text[phase_prefix.size()] >= '0' && text[phase_prefix.size()] <= '7') {
+        // fortress phase targets need player1 as activator
+        std::memcpy(fortress_command, text.data(), text.size());
+        std::memcpy(fortress_command + text.size(), activator, sizeof(activator));
+        dispatch_text = fortress_command;
+    }
+    result.native_exception = dispatch_safely(system, dispatch_text);
     if (result.native_exception) ready.store(false, std::memory_order_release);
     result.outcome = result.native_exception ? SC_COMMAND_NATIVE_FAILED : SC_COMMAND_DISPATCHED;
 }
