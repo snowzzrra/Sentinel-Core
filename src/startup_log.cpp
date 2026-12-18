@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <windows.h>
 #include <string>
+#include <string_view>
 #include <cstdio>
 #include <cstdarg>
 #include <deque>
@@ -65,6 +66,8 @@ DWORD history_error=0,latest_error=0;
 std::wstring latest_path,temporary_path,history_path;
 uint64_t exported_use_sequence = 0, use_export_lost = 0, history_rotations = 0;
 std::string last;
+std::string last_change;
+uint64_t next_sample = 0;
 struct MapRecord { uint64_t sequence; std::string text; };
 SRWLOCK map_guard = SRWLOCK_INIT;
 std::deque<MapRecord> map_records[3];
@@ -164,6 +167,30 @@ std::string b_trace(const save::BSnapshot& s) {
     }
     return out+"]}";
 }
+static std::string trace_changes(save::BSnapshot& trace) {
+    using save::BStage;
+    using save::BStatus;
+    trace.sequence = 0;
+    for (auto& e : trace.stages) {
+        if (!e.sequence) continue;
+        const bool cost = e.stage == BStage::native_frame_cost || e.stage == BStage::native_frame_parts ||
+            e.stage == BStage::enemy_runtime || e.stage == BStage::enemy_motion_cost ||
+            e.stage == BStage::enemy_wait_cost || e.stage == BStage::hud_score_frame || e.stage == BStage::weapon_hud_cost;
+        if (cost && e.status == BStatus::succeeded) {
+            e.facts = {};
+        } else if ((e.stage == BStage::chainsaw_state && e.status == BStatus::entered) ||
+                   (e.status == BStatus::succeeded && (std::string_view(e.predicate) == "hud_projection_clips_applied" ||
+                                                       std::string_view(e.predicate) == "hud_native_keycaps_applied"))) {
+            for (auto& fact : e.facts)
+                if (fact.key && (std::string_view(fact.key) == "calls" || std::string_view(fact.key) == "callback_thread"))
+                    fact.value = 0;
+        } else continue;
+        e.sequence = 1;
+        e.at_ms = e.thread = 0;
+    }
+    return b_trace(trace);
+}
+
 std::string special_use_history(const special::UseHistory& s, uint64_t after = 0) {
     auto out = "{\"sequence\":" + std::to_string(s.sequence) +
         ",\"overwritten\":" + std::to_string(s.overwritten) +
@@ -286,6 +313,10 @@ uint32_t append_telemetry(const char* line, const wchar_t* suffix) noexcept {
         if (!darklord_path.empty()) {
             const std::string record = std::string(line) + darklord_identity + '\n';
             const auto path = darklord_path.substr(0, darklord_path.size() - 13) + suffix;
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) &&
+                (info.nFileSizeHigh || info.nFileSizeLow >= 4 * 1024 * 1024))
+                MoveFileExW(path.c_str(), (path + L".previous").c_str(), MOVEFILE_REPLACE_EXISTING);
             const auto output = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                 OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (output != INVALID_HANDLE_VALUE) {
@@ -344,7 +375,7 @@ static void append_history_snapshot(const std::string& line, const std::string& 
         }
     }
 }
-static void publish_snapshot(const std::string& line, const std::string& facts, const std::string& use_json,
+static bool publish_snapshot(const std::string& line, const std::string& facts, const std::string& use_json,
                              const special::UseHistory& use_snapshot, const std::vector<MapRecord>& records, uint64_t sequence) {
     if(line.size()>131072) throw std::length_error("diagnostic_snapshot_limit");
     const auto previous_count = count;
@@ -352,7 +383,9 @@ static void publish_snapshot(const std::string& line, const std::string& facts, 
     if (count != previous_count) history_map_sequence = sequence;
     if (publish_latest(with_map_history(line, records, 0))) {
         last=facts; latest_map_sequence=sequence;
+        return true;
     }
+    return false;
 }
 static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
     const auto use_snapshot = special::use_history();
@@ -410,7 +443,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         runtime_history += quoted(line.c_str());
     }
     runtime_history += ']';
-    const auto facts = "\"runtime_diagnostics\":" + runtime_history + ",\"engine_reason\":" + std::to_string(engine_reason) + ",\"installation\":{\"phase\":" + std::to_string(install.phase) +
+    const auto common = "\"runtime_diagnostics\":" + runtime_history + ",\"engine_reason\":" + std::to_string(engine_reason) + ",\"installation\":{\"phase\":" + std::to_string(install.phase) +
         ",\"sequence\":" + std::to_string(install.sequence) + ",\"startup_observation\":" + std::to_string(install.startup_observation) +
         ",\"last_completed_stage\":" + std::to_string(install.last_completed_stage) + ",\"validated\":" + std::to_string(install.validated) +
         ",\"created\":" + std::to_string(install.created) + ",\"enabled\":" + std::to_string(install.enabled) +
@@ -420,7 +453,6 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         ",\"prepared_routes\":" + std::to_string(session.prepared_routes) + ",\"required_routes\":" + std::to_string(session.required_routes) +
         ",\"namespace_id\":\"" + session.namespace_id + "\"},\"startup_route\":" + startup_route(save::session().unrouted_trace()) +
         ",\"profile\":" + profile(save::session().profile_trace())+",\"campaign\":"+campaign_json+
-        ",\"b_diagnostics\":"+b_trace(save::session().btrace.snapshot())+
         ",\"domain_installed\":{\"inventory\":"+flag(inventory::available())+
         ",\"arsenal\":"+flag(arsenal::available())+",\"runes\":"+flag(runes::available())+
         ",\"weapon_points\":"+flag(weapon_points::available())+",\"special\":"+flag(special::available())+
@@ -429,18 +461,25 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         ",\"special_installation\":"+b_trace(special::installation_diagnostics())+
         ",\"arsenal_installation\":"+b_trace(arsenal::installation_diagnostics())+
         ",\"heat_blast_ui\":"+b_trace(arsenal::heat_blast_ui_diagnostics())+
-        ",\"special_input\":"+b_trace(special::input_diagnostics())+
         ",\"special_route\":"+b_trace(special::route_diagnostics())+
-        ",\"special_hud\":"+b_trace(special::hud_diagnostics())+
         ",\"combat\":"+b_trace(combat::diagnostics())+
         ",\"recipe_first_fault\":"+quoted(expanded::recipe_fault_diagnostic().c_str())+
         ",\"encounter_recovery_history\":"+recovery_history(core)+
-        ",\"special_use_history\":"+use_json+
         ",\"ammo_refill_history\":"+refill_history(special::refill_history())+
         ",\"controls_directory\":"+quoted(std::filesystem::path(special::input_directory()).u8string().c_str());
+    auto runtime = save::session().btrace.snapshot();
+    auto input = special::input_diagnostics();
+    auto hud = special::hud_diagnostics();
+    const auto facts = common + ",\"b_diagnostics\":" + b_trace(runtime) + ",\"special_input\":" + b_trace(input) +
+        ",\"special_hud\":" + b_trace(hud) + ",\"special_use_history\":" + use_json;
     uint64_t sequence = 0;
     const auto& records = map_history(sequence);
     if (facts != last || sequence != latest_map_sequence) {
+        auto uses = use_snapshot;
+        uses.idle_queries = 0;
+        const auto change = common + trace_changes(runtime) + trace_changes(input) + trace_changes(hud) +
+            special_use_history(uses);
+        if (sequence == latest_map_sequence && change == last_change && GetTickCount64() < next_sample) return;
         const auto& wide_key = prelaunch::diagnostic_key();
         std::string control;
         if (wide_key.size() >= 64) for (auto digit : wide_key.substr(wide_key.size()-64)) control.push_back(static_cast<char>(digit));
@@ -451,7 +490,10 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
             std::to_string(history_error)+",\"latest_error\":"+std::to_string(latest_error)+
             ",\"history_rotations\":"+std::to_string(history_rotations)+
             ",\"use_export_lost\":"+std::to_string(use_export_lost)+"}," + facts + "}\n";
-        publish_snapshot(line, facts, use_json, use_snapshot, records, sequence);
+        if (publish_snapshot(line, facts, use_json, use_snapshot, records, sequence)) {
+            last_change = change;
+            next_sample = GetTickCount64() + 30000;
+        }
     }
 }
 void record(const Snapshot& core, uint32_t engine_reason) noexcept {
