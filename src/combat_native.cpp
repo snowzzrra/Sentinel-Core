@@ -164,7 +164,7 @@ void install(const engine::Binding& binding, HANDLE stop_event) {
         native::target_from_hex(binding.image.base + builds::steam_20260818().combat[1].rva, builds::steam_20260818().combat[1].prefix),
         native::target_from_hex(binding.image.base + builds::steam_20260818().combat[2].rva, builds::steam_20260818().combat[2].prefix)
     };
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     for (const auto& site : sites) {
         const auto why = native::validate_target(memory, binding.image, site, stop_event, deadline);
         if (why) { install_reason.store(why); return; }

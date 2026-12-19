@@ -282,7 +282,7 @@ void install(const engine::Binding& binding, HANDLE stop) {
 #endif
     for (const auto& t : required) if (!matches(memory, binding.image, t)) return;
 
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     const native::Target hooks[] = {
         native::target_from_hex(image_base + builds::steam_20260818().deathlink[3].rva, builds::steam_20260818().deathlink[3].prefix),
         native::target_from_hex(image_base + builds::steam_20260818().deathlink[4].rva, builds::steam_20260818().deathlink[4].prefix),

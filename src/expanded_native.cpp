@@ -69,6 +69,11 @@ static size_t recipe_leaf_size(size_t index) {
     default: return 0;
     }
 }
+static bool refuse_target(uint32_t group, size_t index, uint32_t reason) {
+    save::session().btrace.record(save::BStage::native_start, save::BStatus::refused, "expanded_target_validation_failed", 0,
+        {{"group", group}, {"index", static_cast<uint64_t>(index)}, {"reason", reason}});
+    return false;
+}
 static bool validate_recipe_targets(const engine::Binding& binding, HANDLE stop_event, uint64_t deadline, std::array<native::Target, builds::BuildDescriptor::recipes_rvas.size()>& recipe_targets) {
     engine::LocalMemory memory;
     const auto& recipe_rvas = builds::steam_20260818().recipes_rvas;
@@ -93,7 +98,7 @@ static bool validate_recipe_targets(const engine::Binding& binding, HANDLE stop_
         const auto leaf_size = recipe_leaf_size(i);
         const auto reason = leaf_size ? native::validate_leaf_target(memory, binding.image, target, leaf_size, stop_event, deadline) :
             native::validate_target(memory, binding.image, target, stop_event, deadline);
-        if (reason) return false;
+        if (reason) return refuse_target(0, i, reason);
     }
     return true;
 }
@@ -126,8 +131,9 @@ bool install(const engine::Binding& binding, HANDLE stop_event) {
     const auto lookup = builds::resolve(binding.image.base, builds::steam_20260818().expanded[22]);
     std::array<native::Target,builds::BuildDescriptor::recipes_rvas.size()> recipe_targets{};
     engine::LocalMemory memory;
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     if (!validate_recipe_targets(binding, stop_event, deadline, recipe_targets)) return false;
+    size_t index = 0;
     for (const auto& check : {
         std::pair<const native::Target*, size_t>{&movement, 36},
         std::pair<const native::Target*, size_t>{&haste, 52},
@@ -155,7 +161,8 @@ bool install(const engine::Binding& binding, HANDLE stop_event) {
     }) {
         const auto reason = check.second ? native::validate_leaf_target(memory, binding.image, *check.first, check.second, stop_event, deadline) :
             native::validate_target(memory, binding.image, *check.first, stop_event, deadline);
-        if (reason) return false;
+        if (reason) return refuse_target(1, index, reason);
+        ++index;
     }
     prepare_recovery(binding, stop_event);
     definition_name = reinterpret_cast<DefinitionName>(name.address);

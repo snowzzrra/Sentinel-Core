@@ -2029,7 +2029,7 @@ bool validate_hands_site(const builds::HandsSite& site,const engine::Binding& bi
     const bool valid = section && !memory.copy(target.address, actual.data(), actual.size()).reason &&
         actual == target.bytes && (!site.owner || native::function_window(memory, binding.image, image_base + site.owner, target.address, site.call_length));
     const auto validation = !valid ? SC_NATIVE_TARGET_BYTES : site.rva == rva_best_weapon ?
-        native::validate_target(memory, binding.image, target, stop, GetTickCount64() + 10000) : SC_NATIVE_NONE;
+        native::validate_target(memory, binding.image, target, stop, native::validation_deadline()) : SC_NATIVE_NONE;
     installation_trace.record(save::BStage::native_start, validation ? save::BStatus::refused : save::BStatus::entered, "hands_restore_site", 0,
         {{"rva", site.rva}, {"validation", validation}});
     return !validation;
@@ -3075,7 +3075,7 @@ struct RouteValidation {
 void install_selection_routes(const engine::Binding& binding, engine::LocalMemory& memory, HANDLE stop) {
     const auto& route_sites = builds::steam_20260818().special_routes;
     bool route_valid = true;
-    const auto route_deadline = GetTickCount64() + 10000;
+    const auto route_deadline = native::validation_deadline();
     size_t site_index = 0;
 #ifdef SC_NATIVE_TESTING
     if (testing::real_hook_targets())
@@ -3129,7 +3129,7 @@ void install_loot_observation(const engine::Binding& binding, engine::LocalMemor
     // optional terminal observation of the three hammer loot drop types
     const char* loot_bytes = "488954241048894c24085556574881ecf0000000498bf9498bf0488bea4885d2";
     const auto loot_target = native::target_from_hex(image_base + rva_loot_spawn_amount, loot_bytes);
-    const auto loot_validation = native::validate_target(memory, binding.image, loot_target, stop, GetTickCount64() + 10000);
+    const auto loot_validation = native::validate_target(memory, binding.image, loot_target, stop, native::validation_deadline());
     const hooks::HookSpec loot_specs[]{hooks::bind(loot_target.address, loot_spawn_amount_detour_entry, original_loot_spawn_amount)};
     const bool loot_installed = !loot_validation && loot_hooks.install(loot_specs, stop);
     installation_trace.record(save::BStage::special_toggle,
@@ -3210,7 +3210,7 @@ void install_hud_presentation(const engine::Binding& binding, engine::LocalMemor
     bool presentation_valid = true;
     for (const auto& site : presentation_sites) {
         const auto target = native::target_from_hex(image_base + site.rva, site.bytes);
-        const auto error = native::validate_target(memory, binding.image, target, stop, GetTickCount64() + 10000);
+        const auto error = native::validate_target(memory, binding.image, target, stop, native::validation_deadline());
         installation_trace.record(save::BStage::profile_prepare, error ? save::BStatus::refused : save::BStatus::entered,
             "special_hud_site", 0, {{"rva", site.rva}, {"validation", error}});
         if (error) { presentation_valid = false; break; }
@@ -3240,7 +3240,7 @@ void install_hud_presentation(const engine::Binding& binding, engine::LocalMemor
 void install_chainsaw_observation(const engine::Binding& binding, engine::LocalMemory& memory, HANDLE stop) {
     constexpr char chainsaw_bytes[]="4053565741544881ecc8000000488b05941fd7024833c4488984249000000048";
     const auto chainsaw = native::target_from_hex(image_base+0x143ca30, chainsaw_bytes);
-    const auto chainsaw_validation=native::validate_target(memory,binding.image,chainsaw,stop,GetTickCount64()+10000);
+    const auto chainsaw_validation=native::validate_target(memory,binding.image,chainsaw,stop,native::validation_deadline());
     const hooks::HookSpec chainsaw_specs[]{hooks::bind(chainsaw.address, chainsaw_tick_detour_entry, original_chainsaw_tick)};
     const bool chainsaw_installed = !chainsaw_validation && chainsaw_hooks.install(chainsaw_specs, stop);
     installation_trace.record(save::BStage::chainsaw_state,
@@ -3262,7 +3262,7 @@ void install(const engine::Binding& binding, HANDLE stop) {
     install_selection_routes(binding, memory, stop);
     install_upgrade_sites(binding, memory);
     install_loot_observation(binding, memory, stop);
-    const auto deadline=GetTickCount64()+10000;
+    const auto deadline=native::validation_deadline();
     const bool hud_installed=install_hud_capture(binding, memory, stop, deadline);
     install_fast_travel_guard(binding, memory, stop, deadline);
     install_hud_presentation(binding, memory, stop, deadline);

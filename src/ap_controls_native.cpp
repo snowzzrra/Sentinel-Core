@@ -411,7 +411,7 @@ static bool validate_control_sites(engine::Memory& memory, const engine::Binding
 bool install(const engine::Binding& binding, HANDLE stop_event) {
     if (!save::session().campaign_requested()) return true;
     engine::LocalMemory memory;
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
 #ifdef SC_NATIVE_TESTING
     if (testing::real_hook_targets())
 #endif

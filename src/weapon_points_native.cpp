@@ -235,7 +235,7 @@ void install(const engine::Binding& binding, HANDLE stop) {
         {builds::steam_20260818().weapon_points[6],nullptr,nullptr},
         {builds::steam_20260818().weapon_points[7],nullptr,nullptr},
     };
-    const auto deadline = GetTickCount64()+10000;
+    const auto deadline = native::validation_deadline();
     for (const auto& s : sites)
         if (native::validate_target(memory,binding.image,native::target_from_hex(image_base + s.rva, s.prefix),stop,deadline)) return;
 #ifdef SC_NATIVE_TESTING

@@ -570,7 +570,7 @@ void mod_details_entry(uintptr_t screen,uintptr_t widget) {
 }
 void install(const engine::Binding& binding, HANDLE stop) {
     engine::LocalMemory memory;
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     struct Site : builds::Site { void* hook; void** target; };
     const Site sites[] = {
         {builds::steam_20260818().arsenal[0], reinterpret_cast<void*>(mod_hook_entry), reinterpret_cast<void**>(&original_mod)},
@@ -784,7 +784,7 @@ static bool validate_mastery_site(engine::Memory& memory, const engine::Binding&
 static void install_mastery_hooks(engine::Memory& memory, const engine::Binding& binding, HANDLE stop) {
     mastery_ready.store(false, std::memory_order_release);
     if (!inventory::available()) return;
-    const auto mastery_deadline = GetTickCount64() + 10000;
+    const auto mastery_deadline = native::validation_deadline();
     const InstallSite mastery_sites[] = {
         {builds::steam_20260818().arsenal_mastery[0], nullptr, nullptr},
         {builds::steam_20260818().arsenal_mastery[1], nullptr, nullptr},
@@ -810,7 +810,7 @@ static void install_arsenal_ui(engine::Memory& memory, const engine::Binding& bi
     auto ui_target = native::target_from_hex( image_base + 0xf1f420, "48895c240848896c241048897424184c894c24205741544155415641574883ec");
     ui_target.signature_offset = 0x20;
     ui_target.signature = native::target_from_hex(image_base + 0, "20488911498da9403b00004c8941084c8bf9498b10488bcd4d8bf0e8d0430c00") .bytes;
-    const auto ui_reason = native::validate_target(memory, binding.image, ui_target, stop, GetTickCount64() + 10000);
+    const auto ui_reason = native::validate_target(memory, binding.image, ui_target, stop, native::validation_deadline());
     if (ui_reason) {
         heat_blast_ui_trace.record(save::BStage::native_start, save::BStatus::refused, "heat_blast_ui_site_refused", 0, {{"reason", ui_reason}});
     } else {
@@ -833,7 +833,7 @@ void install(const engine::Binding& binding, HANDLE stop) {
         {builds::steam_20260818().arsenal_fire[1], reinterpret_cast<void*>(fire_hook_entry), reinterpret_cast<void**>(&original_fire)},
         {builds::steam_20260818().arsenal_fire[2], reinterpret_cast<void*>(update_aim_hook_entry), reinterpret_cast<void**>(&original_update_aim)},
     };
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     for (const auto& s : sites) {
         const auto target = native::target_from_hex(image_base + s.rva, s.prefix);
         const auto reason = native::validate_target(memory, binding.image, target, stop, deadline);

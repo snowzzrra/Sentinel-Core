@@ -177,7 +177,7 @@ bool install_recipe_checkpoint(const engine::Binding& binding, HANDLE stop_event
     const auto& prefixes = builds::steam_20260818().checkpoint_bytes;
     native::Target targets[6]{};
     engine::LocalMemory memory;
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     for (size_t index = 0; index < std::size(targets); ++index) {
         targets[index].address = binding.image.base + rvas[index];
         for (size_t byte = 0; byte < targets[index].bytes.size(); ++byte) {

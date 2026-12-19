@@ -305,7 +305,7 @@ void install(const engine::Binding& binding, HANDLE stop) {
     engine_root = binding.root;
 
     engine::LocalMemory memory;
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = native::validation_deadline();
     if (native::validate_target(memory, binding.image, target(image_base, 0x1474a00,
             "48895c24185556574154415541564157488dac2400faffff4881ec0007000048"), stop, deadline)) return;
 #ifdef SC_NATIVE_TESTING
