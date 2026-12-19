@@ -167,24 +167,37 @@ std::string b_trace(const save::BSnapshot& s) {
     }
     return out+"]}";
 }
-static std::string trace_changes(save::BSnapshot& trace) {
+static bool cost_stage(save::BStage stage) {
     using save::BStage;
-    using save::BStatus;
+    switch (stage) {
+    case BStage::native_frame_cost: case BStage::native_frame_parts: case BStage::enemy_runtime:
+    case BStage::enemy_motion_cost: case BStage::enemy_wait_cost: case BStage::hud_score_frame:
+    case BStage::weapon_hud_cost:
+        return true;
+    default:
+        return false;
+    }
+}
+static bool counter_stage(const save::BEvent& e) {
+    if (e.stage == save::BStage::chainsaw_state) return e.status == save::BStatus::entered;
+    const std::string_view predicate(e.predicate);
+    return e.status == save::BStatus::succeeded &&
+        (predicate == "hud_projection_clips_applied" || predicate == "hud_native_keycaps_applied");
+}
+static void clear_counters(save::BEvent& e) {
+    for (auto& fact : e.facts) {
+        if (!fact.key) continue;
+        const std::string_view key(fact.key);
+        if (key == "calls" || key == "callback_thread") fact.value = 0;
+    }
+}
+static std::string trace_changes(save::BSnapshot& trace) {
     trace.sequence = 0;
     for (auto& e : trace.stages) {
         if (!e.sequence) continue;
-        const bool cost = e.stage == BStage::native_frame_cost || e.stage == BStage::native_frame_parts ||
-            e.stage == BStage::enemy_runtime || e.stage == BStage::enemy_motion_cost ||
-            e.stage == BStage::enemy_wait_cost || e.stage == BStage::hud_score_frame || e.stage == BStage::weapon_hud_cost;
-        if (cost && e.status == BStatus::succeeded) {
-            e.facts = {};
-        } else if ((e.stage == BStage::chainsaw_state && e.status == BStatus::entered) ||
-                   (e.status == BStatus::succeeded && (std::string_view(e.predicate) == "hud_projection_clips_applied" ||
-                                                       std::string_view(e.predicate) == "hud_native_keycaps_applied"))) {
-            for (auto& fact : e.facts)
-                if (fact.key && (std::string_view(fact.key) == "calls" || std::string_view(fact.key) == "callback_thread"))
-                    fact.value = 0;
-        } else continue;
+        if (cost_stage(e.stage) && e.status == save::BStatus::succeeded) e.facts = {};
+        else if (counter_stage(e)) clear_counters(e);
+        else continue;
         e.sequence = 1;
         e.at_ms = e.thread = 0;
     }
