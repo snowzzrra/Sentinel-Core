@@ -68,7 +68,6 @@ std::wstring latest_path,temporary_path,history_path;
 uint64_t exported_use_sequence = 0, use_export_lost = 0, history_rotations = 0;
 std::string last;
 std::string last_change;
-uint64_t next_sample = 0;
 struct MapRecord { uint64_t sequence; std::string text; };
 SRWLOCK map_guard = SRWLOCK_INIT;
 std::deque<MapRecord> map_records[3];
@@ -183,14 +182,20 @@ static bool cost_stage(save::BStage stage) {
 static bool counter_stage(const save::BEvent& e) {
     if (e.stage == save::BStage::chainsaw_state) return e.status == save::BStatus::entered;
     const std::string_view predicate(e.predicate);
+    if (predicate == "input_gate" || predicate == "input_latch")
+        return e.status == save::BStatus::pending || e.status == save::BStatus::succeeded;
     return e.status == save::BStatus::succeeded &&
         (predicate == "hud_projection_clips_applied" || predicate == "hud_native_keycaps_applied");
 }
+static bool transient_fact(std::string_view key) {
+    return key == "calls" || key == "callback_thread" || key == "glyph_tl" || key == "glyph_br" ||
+        key == "latched" || key == "enabled" || key == "flags_1606b";
+}
 static void clear_counters(save::BEvent& e) {
+    const std::string_view predicate(e.predicate);
+    if (predicate == "input_gate" || predicate == "input_latch") e.status = save::BStatus::succeeded;
     for (auto& fact : e.facts) {
-        if (!fact.key) continue;
-        const std::string_view key(fact.key);
-        if (key == "calls" || key == "callback_thread") fact.value = 0;
+        if (fact.key && transient_fact(fact.key)) fact.value = 0;
     }
 }
 static std::string trace_changes(save::BSnapshot& trace) {
@@ -509,7 +514,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         uses.idle_queries = 0;
         const auto change = common + trace_changes(runtime) + trace_changes(input) + trace_changes(hud) +
             special_use_history(uses);
-        if (sequence == latest_map_sequence && change == last_change && GetTickCount64() < next_sample) return;
+        if (sequence == latest_map_sequence && change == last_change) return;
         const auto& control = prelaunch::tcp_control().hash;
         const auto line = "{\"schema\":\"sentinel-startup-v1\",\"control_sha256\":\"" + control + "\",\"pid\":" + std::to_string(core.pid) +
             ",\"process_created\":\"" + std::to_string(core.process_created) + "\",\"build_id\":\"" + core.core.build_id +
@@ -520,7 +525,6 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
             ",\"use_export_lost\":"+std::to_string(use_export_lost)+"}," + facts + "}\n";
         if (publish_snapshot(line, facts, use_json, use_snapshot, records, sequence)) {
             last_change = change;
-            next_sample = GetTickCount64() + 30000;
         }
     }
 }
