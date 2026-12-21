@@ -835,7 +835,7 @@ static bool validate_remaining_save_targets(Installation& record, engine::LocalM
     auto& targets = save_targets;
     for (unsigned i = 1; i < targets.size(); ++i) {
         targets[i] = builds::steam_20260818().save_target(binding.image.base, i);
-        if (native::validate_recorded(record, memory, binding.image, targets[i], stop, startup_gate.target_deadline(), 2, i)) {
+        if (native::validate_recorded(record, memory, binding.image, targets[i], stop, native::validation_deadline(), 2, i)) {
             save_install_cancelled(stop, gate_completion); reject_startup(); return false;
         }
     }
@@ -872,7 +872,7 @@ static bool install_root(engine::LocalMemory& memory, const engine::Binding& bin
     startup_image=binding.image.base; startup_expected_root=binding.root;
     startup_expected_caller=binding.image.base+0x4323fc;
     targets[0]=builds::steam_20260818().save_target(binding.image.base,0);
-    if (native::validate_recorded(record,memory,binding.image,targets[0],stop,startup_gate.target_deadline(),2,0)) {
+    if (native::validate_recorded(record,memory,binding.image,targets[0],stop,native::validation_deadline(),2,0)) {
         save_install_cancelled(stop, gate_completion); return false;
     }
     const auto arm = observe_startup_arm(memory, binding, targets[0]);

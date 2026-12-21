@@ -479,11 +479,13 @@ void gates() {
     CHECK(stop);
     for (auto expected : {State::ready, State::failed, State::cancelled, State::missed}) {
         Gate gate;
-        CHECK(gate.arm(expected == State::missed ? 25 : 2000));
+        CHECK(gate.arm(expected == State::ready || expected == State::missed ? 25 : 2000));
         auto root = std::async(std::launch::async, [&] { return gate.wait().state; });
-        auto worker = std::async(std::launch::async, [&] { return gate.authenticated(); });
+        auto worker = std::async(expected == State::missed ? std::launch::deferred : std::launch::async,
+                                 [&] { return gate.authenticated(); });
         if (expected != State::missed) {
             CHECK(gate.await_proof(stop.value));
+            if (expected == State::ready) Sleep(100);
             Gate::Completion finish(gate);
             if (expected == State::ready) finish.ready();
             if (expected == State::cancelled) gate.cancel();

@@ -39,7 +39,6 @@ public:
     }
     bool tcp() const { return deadline_ != 0; }
     uint64_t deadline() const { return deadline_; }
-    uint64_t target_deadline() const { return tcp() ? deadline_ : GetTickCount64() + 3000; }
     State outcome() const { return state_.load(std::memory_order_acquire); }
     bool pending() {
         if (outcome() == State::pending && tcp() && !timeout()) finish(State::missed);
@@ -118,8 +117,10 @@ public:
         StartupGate& gate_; BTrace* trace_; State result_=State::failed; bool active_=true;
     };
 private:
+    bool proven() const { return proof_ && WaitForSingleObject(proof_, 0) == WAIT_OBJECT_0; }
+    // the deadline only bounds the wait for the launcher's proof; installation itself has no deadline
     DWORD timeout() const {
-        if (!tcp()) return INFINITE;
+        if (!tcp() || proven()) return INFINITE;
         const auto now = GetTickCount64();
         return now < deadline_ ? static_cast<DWORD>(deadline_ - now) : 0;
     }
@@ -133,7 +134,8 @@ private:
         return result;
     }
     Result released() {
-        const auto result = WaitForSingleObject(event_, timeout());
+        auto result = WaitForSingleObject(event_, timeout());
+        while (result == WAIT_TIMEOUT && proven()) result = WaitForSingleObject(event_, INFINITE);
         if (result == WAIT_OBJECT_0) return {outcome()};
         const auto error = result == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
         if (!tcp()) return {State::wait_failed, error};
