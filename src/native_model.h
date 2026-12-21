@@ -106,6 +106,9 @@ public:
     Slot* claim(uint64_t now);
     Slot* claim(const generated::command_reference&, uint64_t now);
     void cancel_pending(uint64_t now);
+    void cancel_remote(uint64_t now) {
+        for (auto& slot : slots_) if (slot.identity) request_cancel(slot, now);
+    }
     void counts(sc_native_snapshot& out, uint64_t now);
     // claimed work belongs to the callback until terminal publication or backup handoff
     static void finish(Slot& slot, sc_diagnostic_result result, sc_diagnostic_detail detail = {});

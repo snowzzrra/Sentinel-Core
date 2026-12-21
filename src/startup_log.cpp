@@ -1,5 +1,6 @@
 #include "startup_log.h"
 #include "save_session.h"
+#include "save_startup_gate.h"
 #include "prelaunch.h"
 #include "special.h"
 #include "arsenal.h"
@@ -149,6 +150,7 @@ std::string b_event(const save::BEvent& e,const char* confirmed_map=nullptr) {
     bool first=true;
     for(const auto& fact:e.facts) if(fact.key) { if(!first) out+=','; first=false; out+=quoted(fact.key)+":"+std::to_string(fact.value); }
     out+="}";
+    if (!e.remote_file.empty()) out+=",\"remote_file\":"+quoted(e.remote_file.c_str());
     if (confirmed_map) out+=",\"confirmed_map\":"+quoted(confirmed_map);
     return out+",\"private\":{\"source\":"+std::to_string(e.source)+"}}";
 }
@@ -400,6 +402,21 @@ static bool publish_snapshot(const std::string& line, const std::string& facts, 
     }
     return false;
 }
+static std::string tcp_startup() {
+    using State = save::StartupGate::State;
+    if (!save::startup_gate.tcp()) return {};
+    const char* reason = "failed";
+    switch (save::startup_gate.outcome()) {
+    case State::pending: reason = "pending"; break;
+    case State::ready: reason = "authenticated"; break;
+    case State::cancelled: reason = "cancelled"; break;
+    case State::mismatch: reason = "control_mismatch"; break;
+    case State::replay: reason = "run_replayed"; break;
+    case State::missed: reason = "startup_window_missed"; break;
+    default: break;
+    }
+    return "\"tcp_startup\":" + quoted(reason) + ",";
+}
 static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
     const auto use_snapshot = special::use_history();
     const auto use_json = special_use_history(use_snapshot);
@@ -456,7 +473,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         runtime_history += quoted(line.c_str());
     }
     runtime_history += ']';
-    const auto common = "\"runtime_diagnostics\":" + runtime_history + ",\"engine_reason\":" + std::to_string(engine_reason) + ",\"installation\":{\"phase\":" + std::to_string(install.phase) +
+    const auto common = tcp_startup() + "\"runtime_diagnostics\":" + runtime_history + ",\"engine_reason\":" + std::to_string(engine_reason) + ",\"installation\":{\"phase\":" + std::to_string(install.phase) +
         ",\"sequence\":" + std::to_string(install.sequence) + ",\"startup_observation\":" + std::to_string(install.startup_observation) +
         ",\"last_completed_stage\":" + std::to_string(install.last_completed_stage) + ",\"validated\":" + std::to_string(install.validated) +
         ",\"created\":" + std::to_string(install.created) + ",\"enabled\":" + std::to_string(install.enabled) +
@@ -493,9 +510,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         const auto change = common + trace_changes(runtime) + trace_changes(input) + trace_changes(hud) +
             special_use_history(uses);
         if (sequence == latest_map_sequence && change == last_change && GetTickCount64() < next_sample) return;
-        const auto& wide_key = prelaunch::diagnostic_key();
-        std::string control;
-        if (wide_key.size() >= 64) for (auto digit : wide_key.substr(wide_key.size()-64)) control.push_back(static_cast<char>(digit));
+        const auto& control = prelaunch::tcp_control().hash;
         const auto line = "{\"schema\":\"sentinel-startup-v1\",\"control_sha256\":\"" + control + "\",\"pid\":" + std::to_string(core.pid) +
             ",\"process_created\":\"" + std::to_string(core.process_created) + "\",\"build_id\":\"" + core.core.build_id +
             "\",\"at_ms\":" + std::to_string(GetTickCount64()) + ",\"diagnostic_storage\":{\"history_records\":"+

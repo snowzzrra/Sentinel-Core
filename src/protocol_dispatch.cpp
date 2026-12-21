@@ -1,4 +1,5 @@
 #include "protocol_v2.h"
+#include "inspection_stream.h"
 #include "inspection_server.h"
 #include "native_runtime.h"
 #include "combat_native.h"
@@ -33,9 +34,6 @@ bool v2_identity(const generated::scope& expected) {
     return expected.pid == actual.pid && expected.process_created == actual.process_created && expected.instance_id == actual.instance;
 }
 void append(generated::Bytes& out, const generated::Bytes& bytes) { out.insert(out.end(), bytes.begin(), bytes.end()); }
-generated::command_reference reference(const generated::submission_identity& input) {
-    return {input.scope, input.namespace_id, input.command_id, input.command_type, input.payload_revision, {}};
-}
 generated::Bytes command_body(const native::Diagnostics::Reply& result, const generated::command_reference& echoed, v2::CommandError error) {
     generated::command_reply reply{}; reply.actual_instance_id = current_snapshot().instance; reply.reference = echoed;
     const auto state = result.execution.state;
@@ -57,16 +55,12 @@ generated::Bytes command_body(const native::Diagnostics::Reply& result, const ge
 WireResult submit_v2(const generated::Bytes& body, generated::Bytes& response) {
     generated::submission input; generated::Bytes payload;
     if (!v2::split_submission(body, input, payload)) return WireResult::malformed;
-    auto echoed = reference(input.reference);
+    generated::command_reference echoed;
     native::Diagnostics::Reply result{};
-    const auto* descriptor = registry::descriptor(echoed.command_type, echoed.payload_revision);
     generated::NativeRequest value;
-    v2::CommandError error = v2::CommandError::none;
-    if (!descriptor) error = v2::CommandError::unsupported_revision;
-    else if (!v2::native_payload(*descriptor, payload, input, value, generated::Operation::submit)) error = v2::CommandError::malformed;
-    else if (!v2::fingerprint(input, value, echoed.fingerprint)) error = v2::CommandError::malformed;
-    else if (!v2_identity(echoed.scope)) error = v2::CommandError::effect_unknown;
-    else {
+    auto error = v2::prepare(input, payload, value, echoed);
+    if (error == v2::CommandError::none && !v2_identity(echoed.scope)) error = v2::CommandError::effect_unknown;
+    if (error == v2::CommandError::none) {
         result = native::submit(input, value);
         error = static_cast<v2::CommandError>(result.error);
         if (error == v2::CommandError::none) echoed = result.reference;
@@ -119,12 +113,14 @@ WireResult read_v2(const generated::Bytes& body, generated::Bytes& response) {
 }
 WireResult dispatch_v2(const generated::wire_header_2& header, const generated::Bytes& body, generated::Bytes& response) {
     switch (header.operation) {
+    case static_cast<uint16_t>(generated::Operation::prepare): return v2::prepare_response(body, response);
     case 1: return read_v2(body, response);
     case 2: return submit_v2(body, response);
     case 3: case 4: case 5: return reference_v2(header.operation, body, response);
     case 6: {
         if (!body.empty()) return WireResult::malformed;
-        generated::hello_result hello{v2_scope(), {}, 16384, 8, 30000, 65536};
+        generated::hello_result hello{v2_scope(), {}, generated::max_frame, generated::execution_slots,
+                                      generated::full_result_ms, generated::identity_records};
         for (size_t i = 0; i < generated::descriptor_count; ++i)
             hello.supported.push_back({generated::descriptors[i].id, generated::descriptors[i].revision});
         return generated::encode(hello, response) ? WireResult::ok : WireResult::malformed;
@@ -133,11 +129,23 @@ WireResult dispatch_v2(const generated::wire_header_2& header, const generated::
     }
 }
 }
-bool process_v2(const generated::wire_header_2& input, const generated::Bytes& body, generated::Bytes& response) {
+bool process_v2(PeerAuth peer, const generated::wire_header_2& input, const generated::Bytes& body, generated::Bytes& response) {
+    if (peer != PeerAuth::verified) return false;
     generated::Bytes output;
     const auto result = dispatch_v2(input, body, output);
     if (input.operation == 1 && output.empty() && !generated::encode(v2_scope(), output)) return false;
     auto header = input; header.flags = 1; header.result = static_cast<uint32_t>(result);
     return v2::frame(header, output, response);
+}
+void serve_v2_client(v2::Stream& stream, PeerAuth peer) {
+    for (;;) {
+        generated::wire_header_2 header{}; generated::Bytes body, response;
+        if (stream.read_frame(header, body, false) != ERROR_SUCCESS) return;
+        if (!process_v2(peer, header, body, response)) return;
+#ifdef SC_FAULT_REDIRECT
+        if (testing::consume_dropped_reply(header.operation)) return;
+#endif
+        if (stream.write_frame(response, GetTickCount64() + generated::partial_frame_deadline_ms) != ERROR_SUCCESS) return;
+    }
 }
 }

@@ -4,7 +4,7 @@
 #include <fcntl.h>
 #include "installation_probe.h"
 #include "save_probe.h"
-#include "pipe_io.h"
+#include "win_io.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -98,7 +98,7 @@ void print_native(const sentinel::Inspection& r, bool json) {
         }
         std::puts("]}");
     } else {
-        std::printf("Sentinel %s | native ABI=1 | PID=%u (OS server verified)\nbuild=%s\n"
+        std::printf("Sentinel %s | native ABI=1 | PID=%u (test bridge)\nbuild=%s\n"
             "process_created=%llu instance_id=%s\nnative=%s reason=%s hooks=%u retained=%u\n"
             "site RVA=0x%x revision=%u phase=%u | callback=%llu thread=%u native_owner=%u\n"
             "generation=%llu lifecycle=%s depth=%u context_generation=%llu context=%s map=%s\n"
@@ -196,7 +196,7 @@ void print_context(const sentinel::Inspection& r, uint32_t pid, bool json) {
             profile, c.locator_revision, c.layout_revision, sentinel::reason_name(c.root_locator_reason),
             sentinel::validity_name(m.validity), sentinel::context_reason_name(m.reason), name.c_str(), m.length, m.win32_error);
     } else {
-        std::printf("Sentinel %s | context ABI=%u wire=1 | PID=%u (OS server verified)\nbuild=%s\n"
+        std::printf("Sentinel %s | context ABI=%u wire=2 | PID=%u (test bridge)\nbuild=%s\n"
             "process_created=%llu instance_id=%s\nhost=%s\nprofile=%s locator=%u layout=%u root=%s\n"
             "disk SHA256=%s (%s)\nsample=%llu tick_ms=%llu age_ms=%s duration_ms=%u reason=%s\n"
             "current_map=%s validity=%s reason=%s length=%u win32=%u\n",
@@ -233,7 +233,7 @@ void print_save(const sentinel::Inspection& r, bool json) {
         v.sequence, v.sampled_at_ms, age.c_str(), v.duration_ms, sentinel::save_reason_name(v.sample_reason),
         v.profile, v.layout_revision, sentinel::reason_name(v.root_locator_reason), sentinel::save_reason_name(v.mutation_reason),
         sentinel::save_provider_name(v.fields[SC_SAVE_PROVIDER].value));
-    else std::printf("Sentinel %s | save ABI=%u wire=1 | PID=%u (OS server verified)\nbuild=%s\n"
+    else std::printf("Sentinel %s | save ABI=%u wire=2 | PID=%u (test bridge)\nbuild=%s\n"
         "process_created=%llu instance_id=%s\nprofile=%u layout_revision=%u root_locator=%s\n"
         "sample=%llu tick_ms=%llu age_ms=%s duration_ms=%u reason=%s\nmutation_available=no reason=%s\nprovider=%s\n",
         s.core.version, v.abi_version, r.server_pid, s.core.build_id, s.process_created, sentinel::instance_text(s.instance).c_str(),
@@ -265,7 +265,7 @@ int print_admission(const sentinel::Inspection& r, bool json) {
         v.prepared_routes, v.required_routes, v.flags & SC_SAVE_SESSION_STARTUP_QUALIFIED ? "true" : "false",
         v.flags & SC_SAVE_SESSION_ROUTED ? "true" : "false", v.flags & SC_SAVE_SESSION_ACCEPTING ? "true" : "false",
         v.namespace_id, v.native_root);
-    else std::printf("Sentinel %s | admission ABI=%u | PID=%u (OS server verified)\nbuild=%s\n"
+    else std::printf("Sentinel %s | admission ABI=%u | PID=%u (test bridge)\nbuild=%s\n"
         "state=%s fault=%s prepared_routes=%u required_routes=%u flags=%u\nnamespace=%s native_root=%s\n",
         s.core.version, v.abi_version, s.pid, s.core.build_id, sentinel::save_session_state_name(v.state),
         sentinel::save_session_fault_name(v.fault), v.prepared_routes, v.required_routes, v.flags, v.namespace_id, v.native_root);
@@ -290,7 +290,7 @@ void print_save_write(const sentinel::Inspection& r, bool json) {
         sentinel::save_write_state_name(v.state), quoted(v.directory).c_str(), v.flags, v.file_count, v.submitted,
         v.completed, v.pending_handles, v.preparation_jobs, v.preflight_jobs, native_result.c_str(),
         v.state == SC_SAVE_WRITE_READBACK_CONFIRMED ? "true" : "false");
-    else std::printf("Sentinel %s | write ABI=%u | PID=%u (OS server verified)\nbuild=%s\n"
+    else std::printf("Sentinel %s | write ABI=%u | PID=%u (test bridge)\nbuild=%s\n"
         "operation=%llu sdk_sequence=%llu state=%s directory=%s flags=%u\n"
         "files=%u submitted=%u completed=%u pending_handles=%u preparation_jobs=%u preflight_jobs=%u native_result=%s\n"
         "Readback confirms transport bytes; playable reopen and global idle remain separate.\n",
@@ -341,7 +341,7 @@ int print_result(const sentinel::Inspection& r, uint32_t pid, bool json, bool en
             }
             std::puts("}}");
         } else {
-            std::printf("Sentinel %s | engine ABI=%u wire=1 | PID=%u (OS server verified)\nbuild=%s\n"
+            std::printf("Sentinel %s | engine ABI=%u wire=2 | PID=%u (test bridge)\nbuild=%s\n"
                 "process_created=%llu instance_id=%s\nprofile=%s revision=%u runtime_validated=no\n"
                 "loaded PE: reason=%s machine=0x%x timestamp=0x%x image_size=0x%x entry=0x%x\n"
                 "disk SHA256=%s (%s; disk-file evidence only)\nroot locator=%s signature_rva=0x%x target_rva=0x%x\n"
@@ -375,7 +375,7 @@ int print_result(const sentinel::Inspection& r, uint32_t pid, bool json, bool en
             pid, r.server_pid, s.process_created, id.c_str(), host, quoted(utf8(r.host_path)).c_str(), state,
             sentinel::service_name(s.service), s.service_error, s.core.capabilities, s.core.initialization_count, s.core.last_result);
     } else {
-        std::printf("Sentinel %s | wire=%u ABI=%u | PID=%u (OS server verified, %s)\n"
+        std::printf("Sentinel %s | wire=%u ABI=%u | PID=%u (test bridge, %s)\n"
             "build=%s\nprocess_created=%llu instance_id=%s\nCore=%s IPC=%s | capabilities: core=%llu inspection=1\n"
             "Engine integration=unavailable | gameplay safety=unprobed | game build=unprobed\n",
             s.core.version, sentinel::wire_version, s.core.abi_version, r.server_pid, host, s.core.build_id,

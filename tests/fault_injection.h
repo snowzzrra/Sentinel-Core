@@ -9,7 +9,7 @@
 
 namespace sentinel::testing {
 void drop_reply(uint16_t operation);
-bool drop_pipe_reply(uint16_t operation);
+bool consume_dropped_reply(uint16_t operation);
 enum class FileFault { none, short_write, truncate, flush, after_write, after_truncate, after_flush, erase, after_erase, timeout };
 constexpr DWORD interrupted_exit = 73;
 void file_fault(FileFault, const std::wstring& suffix, HANDLE entered = nullptr, HANDLE release = nullptr);

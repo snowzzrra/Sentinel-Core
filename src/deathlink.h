@@ -45,12 +45,13 @@ void install(const engine::Binding&, HANDLE stop);
 bool available();
 bool player_alive(uintptr_t player);
 bool admitted(const char* namespace_id);
+bool death_sequence(const char* namespace_id, uint64_t& value);
 void execute_native(const sc_deathlink_request&, sc_deathlink_result&);
 void reset_session(const char* namespace_id);
 
 #ifdef SC_NATIVE_TESTING
 void use_fixture(Calls, const char* namespace_id);
-void test_terminal_death();
+void test_terminal_death(bool remote = false);
 char test_extra_life();
 #endif
 }

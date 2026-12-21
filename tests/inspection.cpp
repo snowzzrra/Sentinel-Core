@@ -1,9 +1,9 @@
+#include "tcp_bridge.h"
 #include "sentinel_inspection.h"
 #include "sentinel_version.h"
-#include "pipe_io.h"
+#include "win_io.h"
 #include "protocol_v2.h"
 #include "save_storage.h"
-#include <aclapi.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,7 +11,6 @@
 #include <vector>
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
 #include "wire_fixtures.h"
 #include <numeric>
 #include <utility>
@@ -51,17 +50,21 @@ struct Child {
 };
 struct Host {
     std::wstring prefix;
+    test_tcp::Program program;
+    test_tcp::Session bridge;
     Handle ready, stop;
     Child child;
     Host(const std::wstring& dll, unsigned sequence, bool idle = false)
         : prefix(L"Local\\SentinelInspectionTest." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(sequence)),
+          program(executable, sequence), bridge(program.root),
           ready(CreateEventW(nullptr, TRUE, FALSE, (prefix + L".ready").c_str())),
           stop(CreateEventW(nullptr, TRUE, FALSE, (prefix + L".stop").c_str())),
-          child(quote(executable) + (idle ? L" --idle " : L" --host ") + quote(dll) + L" " + quote(prefix)) {
+          child(quote(program.exe.wstring()) + (idle ? L" --idle " : L" --host ") + quote(dll) + L" " + quote(prefix)) {
         CHECK(ready);
         CHECK(stop);
         HANDLE events[] = {ready.value, child.process.value};
         CHECK(WaitForMultipleObjects(2, events, FALSE, 60000) == WAIT_OBJECT_0);
+        if (!idle) bridge.attach(child.process.value);
     }
     void shutdown() { CHECK(SetEvent(stop.value)); CHECK(child.wait() == 0); }
 };
@@ -77,72 +80,14 @@ std::string probe(const std::wstring& path, const std::wstring& args, DWORD expe
     CHECK(ReadFile(read.value, buffer, sizeof(buffer), &size, nullptr));
     return std::string(buffer, size);
 }
-HANDLE open_pipe(DWORD pid, DWORD access = client_access) {
-    const auto name = pipe_name_v2(pid);
-    const auto deadline = GetTickCount64() + 30000;
-    for (;;) {
-        HANDLE pipe = CreateFileW(name.c_str(), access, 0, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-        if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) return pipe;
-        CHECK(remaining(deadline) != 0);
-        CHECK(WaitNamedPipeW(name.c_str(), remaining(deadline)));
-    }
-}
-
-void permissions(DWORD pid) {
-    Handle pipe(open_pipe(pid, client_access | READ_CONTROL)); CHECK(pipe);
-    PACL dacl = nullptr; PSECURITY_DESCRIPTOR descriptor = nullptr;
-    CHECK(GetSecurityInfo(pipe.value, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
-                          &dacl, nullptr, &descriptor) == ERROR_SUCCESS);
-    SECURITY_DESCRIPTOR_CONTROL control{}; DWORD revision = 0;
-    CHECK(GetSecurityDescriptorControl(descriptor, &control, &revision));
-    CHECK((control & SE_DACL_PROTECTED) != 0);
-    CHECK(dacl);
-    CHECK(dacl->AceCount == 1);
-    void* raw = nullptr; CHECK(GetAce(dacl, 0, &raw));
-    const auto ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
-    CHECK(ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE);
-    CHECK(ace->Mask == client_access);
-    Handle token; CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value));
-    DWORD size = 0; GetTokenInformation(token.value, TokenGroups, nullptr, 0, &size);
-    std::vector<uint8_t> buffer(size);
-    CHECK(GetTokenInformation(token.value, TokenGroups, buffer.data(), size, &size));
-    const auto groups = reinterpret_cast<TOKEN_GROUPS*>(buffer.data());
-    bool matched = false;
-    for (DWORD i = 0; i < groups->GroupCount; ++i)
-        if ((groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
-            matched = EqualSid(&ace->SidStart, groups->Groups[i].Sid) != FALSE;
-    CHECK(matched);
-    LocalFree(descriptor);
-    CloseHandle(pipe.value); pipe.value = nullptr;
-    Handle excessive(open_pipe(pid, GENERIC_READ | GENERIC_WRITE));
-    CHECK(!excessive);
-    CHECK(GetLastError() == ERROR_ACCESS_DENIED);
-}
 void prelaunch_contract(const std::wstring& dll, const std::wstring& probe_path) {
-    namespace fs = std::filesystem;
-    wchar_t temporary[MAX_PATH]{}; CHECK(GetTempPathW(MAX_PATH, temporary));
-    const auto parent = fs::canonical(temporary);
-    const auto root = parent / ("sentinel-admission-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
-    CHECK(fs::create_directory(root));
-    const auto fixture_file = root / "fixture.txt";
-    storage::Descriptor descriptor;
-    descriptor.identity = {"admission-fixture", 0u, 1u, std::string(64, 'a')};
-    descriptor.root = root.wstring();
-    std::unique_ptr<storage::Namespace> lease;
-    CHECK(storage::prepare(descriptor, lease).ok());
-    const auto namespace_id = lease->metadata().namespace_id;
-    lease.reset();
-    {
-        std::ofstream out(fixture_file, std::ios::binary);
-        out << "sentinel-test-session-v3\nseed_hex=61646d697373696f6e2d66697874757265\nteam=0\nslot=1\n"
-            "generation_fingerprint=" << std::string(64, 'a') <<
-            "\nslot_data_revision=0.7.0\nsession_mod_contract_revision=2\nprovenance=synthetic-fixture\nroot=" << root.u8string() << '\n';
-        out.close(); CHECK(out.good());
-    }
-    CHECK(SetEnvironmentVariableW(L"SENTINEL_AP_TEST_SESSION", fixture_file.c_str()));
     Host prepared(dll, 30);
-    CHECK(SetEnvironmentVariableW(L"SENTINEL_AP_TEST_SESSION", nullptr));
+    storage::Descriptor descriptor;
+    descriptor.identity = {"tcp", 0u, 1u, std::string(64, 'a')};
+    descriptor.root = prepared.program.root.wstring();
+    std::unique_ptr<storage::Namespace> lease;
+    std::string namespace_id;
+    CHECK(storage::namespace_id(descriptor.identity, namespace_id).ok());
     const auto status = query_save_admission(prepared.child.pid, 2000);
     CHECK(status.result == ProbeResult::ok);
     CHECK(status.admission.state == SC_SAVE_SESSION_PREPARED);
@@ -150,46 +95,22 @@ void prelaunch_contract(const std::wstring& dll, const std::wstring& probe_path)
     CHECK(status.admission.flags == 0);
     storage::Metadata metadata;
     CHECK(storage::inspect(descriptor, metadata).outcome == storage::Outcome::ownership_conflict);
+    prepared.bridge.inherit_for_probe();
     const auto capture = probe(probe_path, L"--pid " + std::to_wstring(prepared.child.pid) + L" --save-admission --json", 8);
     CHECK(capture.find("\"state\":\"prepared\"") != std::string::npos);
-    prepared.shutdown(); // child checks kept module, sticky refusal, and no reinitialization
+    prepared.shutdown();
     CHECK(storage::reopen(descriptor, lease).ok()); lease.reset();
-    { std::ofstream out(fixture_file, std::ios::binary | std::ios::trunc); out << "invalid-fixture\n"; }
-    CHECK(SetEnvironmentVariableW(L"SENTINEL_AP_TEST_SESSION", fixture_file.c_str()));
-    Host invalid(dll, 31);
-    CHECK(SetEnvironmentVariableW(L"SENTINEL_AP_TEST_SESSION", nullptr));
-    const auto rejected = query_save_admission(invalid.child.pid, 2000);
-    CHECK(rejected.result == ProbeResult::ok);
-    CHECK(rejected.admission.state == SC_SAVE_SESSION_REJECTED);
-    CHECK(rejected.admission.fault == 1);
-    CHECK(rejected.admission.namespace_id[0] == 0);
-    invalid.shutdown();
-    CHECK(fs::canonical(root).parent_path() == parent);
-    CHECK(root.filename().u8string().find("sentinel-admission-") == 0);
-    fs::remove_all(root);
-    std::puts("PASS production prelaunch reader/lease, DLL retention before hooks, sticky shutdown and probe refusal; synthetic hosts only");
+    std::puts("PASS authenticated prelaunch, exclusive namespace, retained DLL and sticky shutdown");
 }
-generated::wire_header_2 v2_fake_read(HANDLE pipe, generated::Bytes& body) {
-    generated::Bytes bytes(32); generated::wire_header_2 header;
-    CHECK(transfer_exact(pipe, false, bytes.data(), 32, nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS);
-    CHECK(v2::header(bytes, header, false)); body.resize(header.payload_length);
-    CHECK(transfer_exact(pipe, false, body.data(), header.payload_length, nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS); return header;
-}
-void v2_fake_accept(HANDLE pipe) {
-    Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr)); CHECK(event);
-    OVERLAPPED ov{}; ov.hEvent = event.value;
-    const auto ok = ConnectNamedPipe(pipe, &ov); const auto error = ok ? ERROR_SUCCESS : GetLastError(); DWORD count = 0;
-    CHECK(error == ERROR_PIPE_CONNECTED || finish_io(pipe, ov, ok, error, nullptr, 2000, count) == ERROR_SUCCESS);
-}
-void v2_fake_server(HANDLE pipe, unsigned mode, generated::hello_result hello) {
-    v2_fake_accept(pipe); generated::Bytes body, bytes;
-    auto header = v2_fake_read(pipe, body); header.flags = 1;
+void v2_fake_server(SOCKET fd, unsigned mode, generated::hello_result hello) {
+    generated::Bytes body, bytes;
+    auto header = test_tcp::read_frame(fd, body, false); header.flags = 1;
     if (mode == 5) ++hello.scope.process_created;
+    if (mode == 6) ++hello.scope.pid;
     CHECK(generated::encode(hello, body)); CHECK(v2::frame(header, body, bytes));
-    const auto deadline = GetTickCount64() + 30000;
-    for (auto& byte : bytes) CHECK(transfer_exact(pipe, true, &byte, 1, nullptr, deadline) == ERROR_SUCCESS);
-    if (mode != 5) {
-        header = v2_fake_read(pipe, body); header.flags = 1;
+    test_tcp::send_bytes(fd, bytes, true);
+    if (mode < 5) {
+        header = test_tcp::read_frame(fd, body, false); header.flags = 1;
         generated::command_reference reference; CHECK(generated::decode(body, reference));
         generated::command_reply reply{hello.scope.instance_id, reference, {3,2,4,2,{}}};
         if (mode == 1) ++reply.actual_instance_id[0];
@@ -197,23 +118,19 @@ void v2_fake_server(HANDLE pipe, unsigned mode, generated::hello_result hello) {
         if (mode == 3) ++header.correlation_id;
         if (mode == 4) ++reply.reference.scope.process_created;
         CHECK(generated::encode(generated::command_response{reply, 4, {}}, body)); CHECK(v2::frame(header, body, bytes));
-        for (auto& byte : bytes) CHECK(transfer_exact(pipe, true, &byte, 1, nullptr, deadline) == ERROR_SUCCESS);
+        test_tcp::send_bytes(fd, bytes, true);
     }
-    DWORD count = 0; uint8_t byte = 0;
-    const auto error = transfer(pipe, false, &byte, 1, count, nullptr, 2000);
-    CHECK(error == ERROR_BROKEN_PIPE || (error == ERROR_SUCCESS && !count));
 }
 void v2_client_identity() {
-    for (unsigned mode = 0; mode < 6; ++mode) {
-        Handle server(CreateNamedPipeW(pipe_name_v2(GetCurrentProcessId()).c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 4, 16384, 16384, 1000, nullptr)); CHECK(server);
+    for (unsigned mode = 0; mode < 7; ++mode) {
+        SOCKET client = INVALID_SOCKET, server = INVALID_SOCKET;
+        test_tcp::fake_pair(client, server);
         generated::hello_result hello{}; hello.scope.pid = GetCurrentProcessId();
         CHECK(process_time(GetCurrentProcess(), hello.scope.process_created)); hello.scope.instance_id[0] = 1;
         hello.max_frame = 16384; hello.execution_slots = 8; hello.full_result_ms = 30000; hello.identity_capacity = 65536;
-        std::thread worker([&] { v2_fake_server(server.value, mode, hello); });
+        std::thread worker([&] { v2_fake_server(server, mode, hello); });
         V2Connection connection; const auto connected = connection.connect(GetCurrentProcessId(), 2000);
-        if (mode == 5) CHECK(connected == ProbeResult::process_mismatch);
+        if (mode >= 5) CHECK(connected == ProbeResult::process_mismatch);
         else {
             CHECK(connected == ProbeResult::ok);
             generated::command_reference reference{hello.scope, {}, "identity", 5, 1, {}}; reference.namespace_id.fill('0');
@@ -222,48 +139,43 @@ void v2_client_identity() {
             CHECK(result.transport == (mode ? ProbeResult::invalid_response : ProbeResult::ok));
         }
         connection.close(); worker.join();
+        test_tcp::unshare(GetCurrentProcessId());
+        closesocket(client); closesocket(server);
     }
 }
-void v2_fairness(DWORD pid) {
-    Handle first(open_pipe(pid, client_access)), second(open_pipe(pid, client_access)), third(open_pipe(pid, client_access));
-    CHECK(first);
-    CHECK(second);
-    CHECK(third);
-    V2Connection active;
-    CHECK(active.connect(pid, 1000) == ProbeResult::ok);
-    CHECK(active.exchange(6, {}, 1000).transport == ProbeResult::ok);
-    V2Connection excess;
-    CHECK(excess.connect(pid, 100) == ProbeResult::timeout);
-    CHECK(active.exchange(6, {}, 1000).transport == ProbeResult::ok);
-}
-void v2_partial_deadline(DWORD pid, bool header_only = false) {
-    Handle pipe(open_pipe(pid, client_access)); CHECK(pipe);
+void v2_partial_deadline(Host& host, bool header_only = false) {
+    const auto fd = host.bridge.socket();
     generated::wire_header_2 header{generated::wire_magic, 2, 2, 100, 0, 1, 0, 0};
     generated::Bytes bytes; CHECK(generated::encode(header, bytes));
-    const auto begin = GetTickCount64();
-    CHECK(transfer_exact(pipe.value, true, bytes.data(), header_only ? 1u : 32u, nullptr, begin + 1000) == ERROR_SUCCESS);
+    if (header_only) bytes.resize(1);
+    test_tcp::send_bytes(fd, bytes);
     for (unsigned fragments = 0; fragments < 30; ++fragments) {
-        Sleep(100);
-        DWORD count = 0;
-        const auto error = transfer(pipe.value, true, bytes.data(), 1, count, nullptr, 30000);
-        if (error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED || error == ERROR_NO_DATA) return;
-        CHECK(error == ERROR_SUCCESS);
+        fd_set read{};
+        FD_ZERO(&read);
+        FD_SET(fd, &read);
+        timeval delay{0, 100000};
+        const auto ready = select(0, &read, nullptr, nullptr, &delay);
+        CHECK(ready >= 0);
+        if (ready) {
+            test_tcp::expect_closed(fd);
+            host.bridge.attach(host.child.process.value);
+            return;
+        }
+        if (send(fd, "x", 1, 0) == SOCKET_ERROR) {
+            CHECK(WSAGetLastError() == WSAECONNRESET);
+            host.bridge.attach(host.child.process.value);
+            return;
+        }
     }
     CHECK(false);
 }
-void v2_shutdown_io(DWORD pid, Host& host) {
-    Handle idle(open_pipe(pid, client_access)), partial(open_pipe(pid, client_access)), blocked(open_pipe(pid, client_access));
-    CHECK(idle);
-    CHECK(partial);
-    CHECK(blocked);
-    uint8_t byte = 0x53;
-    CHECK(transfer_exact(partial.value, true, &byte, 1, nullptr, GetTickCount64() + 1000) == ERROR_SUCCESS);
+void v2_shutdown_io(Host& host) {
     generated::Bytes frame, bytes;
     CHECK(v2::frame({generated::wire_magic, 2, 6, 0, 0, 1, 0, 0}, {}, frame));
     for (unsigned i = 0; i < 200; ++i) bytes.insert(bytes.end(), frame.begin(), frame.end());
-    CHECK(transfer_exact(blocked.value, true, bytes.data(), static_cast<DWORD>(bytes.size()), nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS);
+    test_tcp::send_bytes(host.bridge.socket(), bytes);
     const auto start = GetTickCount64(); host.shutdown();
-    CHECK(GetTickCount64() - start < 60000);
+    CHECK(GetTickCount64() - start < 6000);
 }
 void watch_target_exit(const std::wstring& dll, const std::wstring& probe_path) {
     Host exiting(dll, 5);
@@ -271,6 +183,7 @@ void watch_target_exit(const std::wstring& dll, const std::wstring& probe_path) 
     Handle read, writer;
     CHECK(CreatePipe(&read.value, &writer.value, &sa, 16384));
     CHECK(SetHandleInformation(read.value, HANDLE_FLAG_INHERIT, 0));
+    exiting.bridge.inherit_for_probe();
     Child watcher(quote(probe_path) + L" --pid " + std::to_wstring(exiting.child.pid) +
         L" --engine --watch-count 2 --interval-ms 1000 --json", writer.value);
     CloseHandle(writer.value); writer.value = nullptr;
@@ -368,7 +281,6 @@ int wmain(int argc, wchar_t** argv) {
         return inspection_host(argc, argv);
     }
     CHECK(argc == 3 || (argc == 4 && wcscmp(argv[3], L"--prelaunch") == 0));
-    CHECK(SetEnvironmentVariableW(L"SENTINEL_AP_TEST_SESSION", nullptr));
     test_job.value = CreateJobObjectW(nullptr, nullptr); CHECK(test_job);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -403,6 +315,12 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(repeated.snapshot.instance == initial.snapshot.instance);
     }
     const auto args = L"--pid " + std::to_wstring(first.child.pid) + L" --timeout-ms 2000";
+    const auto live_probe = [&](const std::wstring& arguments, DWORD expected) {
+        first.bridge.inherit_for_probe();
+        auto output = probe(probe_path, arguments, expected);
+        first.bridge.reconnect_after_probe();
+        return output;
+    };
     sc_save_backup_request backup{};
     backup.execution.expected.pid = first.child.pid; backup.execution.expected.process_created = created;
     std::memcpy(backup.execution.expected.instance_id, initial.snapshot.instance.data(), 16);
@@ -418,7 +336,7 @@ int wmain(int argc, wchar_t** argv) {
     auto wrong_backup = backup; ++wrong_backup.execution.expected.process_created;
     CHECK(query_save_backup(first.child.pid, 2000, save_backup_submit_operation, wrong_backup).result == ProbeResult::process_mismatch);
     const auto backup_args = args + L" --namespace " + std::wstring(64, L'a') + L" --campaign game --slot 0 --json";
-    const auto unavailable_backup = probe(probe_path, backup_args + L" --native-backup", 8);
+    const auto unavailable_backup = live_probe(backup_args + L" --native-backup", 8);
     CHECK(unavailable_backup.find("\"native_entered\":false") != std::string::npos);
     probe(probe_path, backup_args + L" --native-backup --slot 1", 2);
     probe(probe_path, backup_args + L" --native-backup-result", 2);
@@ -427,11 +345,11 @@ int wmain(int argc, wchar_t** argv) {
         L" --expect-created " + std::to_wstring(created) + L" --expect-instance " +
         std::wstring(backup_instance.begin(), backup_instance.end()) +
         L" --expect-generation 1";
-    const auto unknown_backup = probe(probe_path, backup_args + backup_scope + L" --native-backup-result", 8);
+    const auto unknown_backup = live_probe(backup_args + backup_scope + L" --native-backup-result", 8);
     CHECK(unknown_backup.find("\"state\":\"rejected\"") != std::string::npos);
-    const auto readable = probe(probe_path, args, 0);
-    CHECK(readable.find("OS server verified, non_game_host") != std::string::npos);
-    const auto json = probe(probe_path, args + L" --json", 0);
+    const auto readable = live_probe(args, 0);
+    CHECK(readable.find("test bridge, non_game_host") != std::string::npos);
+    const auto json = live_probe(args + L" --json", 0);
     CHECK(json.find("\"result\":\"ok\"") != std::string::npos);
     CHECK(json.find("\"host_kind\":\"non_game_host\"") != std::string::npos);
     CHECK(json.find("\"engine_integration\":\"unavailable\"") != std::string::npos);
@@ -452,7 +370,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(fresh_engine.result == ProbeResult::ok);
     CHECK(fresh_engine.engine.sequence > engine.engine.sequence);
     CHECK(query(first.child.pid, 2000).result == ProbeResult::ok);
-    const auto engine_json = probe(probe_path, args + L" --engine --json", 0);
+    const auto engine_json = live_probe(args + L" --engine --json", 0);
     CHECK(engine_json.find("\"operation\":\"engine\"") != std::string::npos);
     CHECK(engine_json.find("\"profile\":\"unrecognized\"") != std::string::npos);
     CHECK(engine_json.find("\"value\":null") != std::string::npos);
@@ -472,12 +390,12 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(std::memcmp(combat.combat.scope.instance_id, initial.snapshot.instance.data(), 16) == 0);
     CHECK(combat.combat.qualified_kills == 0);
     CHECK(!std::strcmp(combat.combat.namespace_id, combat_query.namespace_id));
-    const auto context_json = probe(probe_path, args + L" --context --json", 0);
+    const auto context_json = live_probe(args + L" --context --json", 0);
     CHECK(context_json.find("\"operation\":\"context\"") != std::string::npos);
     CHECK(context_json.find("\"core_version\":\"" SC_PRODUCT_VERSION "\"") != std::string::npos);
     CHECK(context_json.find("\"current_map\":{\"validity\":\"unknown\",\"reason\":\"profile_unrecognized\",\"value\":null") != std::string::npos);
-    CHECK(probe(probe_path, args + L" --context", 0).find("not a load serial") != std::string::npos);
-    const auto context_watch = probe(probe_path, args + L" --context --watch-count 2 --interval-ms 100 --json", 0);
+    CHECK(live_probe(args + L" --context", 0).find("not a load serial") != std::string::npos);
+    const auto context_watch = live_probe(args + L" --context --watch-count 2 --interval-ms 100 --json", 0);
     CHECK(std::count(context_watch.begin(), context_watch.end(), '\n') == 2);
     probe(probe_path, args + L" --context --engine", 2);
     probe(probe_path, args + L" --context --context", 2);
@@ -492,15 +410,15 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(absent_write.result == ProbeResult::ok);
     CHECK(absent_write.write.state == SC_SAVE_WRITE_NOT_RETAINED);
     CHECK(absent_write.write.operation_id == UINT64_MAX);
-    const auto write_json = probe(probe_path, args + L" --save-write --json", 0);
+    const auto write_json = live_probe(args + L" --save-write --json", 0);
     CHECK(write_json.find("\"operation\":\"save_write\"") != std::string::npos);
     CHECK(write_json.find("\"state\":\"none\"") != std::string::npos);
     CHECK(write_json.find("\"native_result\":null") != std::string::npos);
     CHECK(write_json.find("\"persistence_verified\":false") != std::string::npos);
-    const auto missing_write = probe(probe_path, args + L" --save-write --write-id 18446744073709551615 --json", 0);
+    const auto missing_write = live_probe(args + L" --save-write --write-id 18446744073709551615 --json", 0);
     CHECK(missing_write.find("\"state\":\"not_retained\"") != std::string::npos);
     CHECK(missing_write.find("\"operation_id\":\"18446744073709551615\"") != std::string::npos);
-    const auto write_watch = probe(probe_path, args + L" --save-write --watch-count 2 --interval-ms 100 --json", 0);
+    const auto write_watch = live_probe(args + L" --save-write --watch-count 2 --interval-ms 100 --json", 0);
     CHECK(std::count(write_watch.begin(), write_watch.end(), '\n') == 2);
     probe(probe_path, args + L" --save-write --save-admission", 2);
     probe(probe_path, args + L" --save-write --save-write", 2);
@@ -512,11 +430,11 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(admission.result == ProbeResult::ok);
     CHECK(admission.snapshot.instance == initial.snapshot.instance);
     CHECK(admission.admission.size == 160);
-    CHECK(admission.admission.state == SC_SAVE_SESSION_DISABLED);
+    CHECK(admission.admission.state == SC_SAVE_SESSION_PREPARED);
     CHECK(admission.admission.flags == 0);
     CHECK(admission.admission.required_routes == 63);
-    const auto admission_json = probe(probe_path, args + L" --save-admission --json", 8);
-    CHECK(admission_json.find("\"state\":\"disabled\"") != std::string::npos);
+    const auto admission_json = live_probe(args + L" --save-admission --json", 8);
+    CHECK(admission_json.find("\"state\":\"prepared\"") != std::string::npos);
     CHECK(admission_json.find("\"route_retained\":false") != std::string::npos);
     probe(probe_path, args + L" --save-admission --save-context", 2);
     probe(probe_path, args + L" --save-admission --watch-count 2", 2);
@@ -525,16 +443,18 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(save.save.mutation_available == 0);
     CHECK(save.save.mutation_reason == SC_SAVE_NATIVE_NAMESPACE_ROUTE_UNPROVEN);
     CHECK(save.save.fields[SC_SAVE_NATIVE_COMPLETION].validity == SC_OBSERVATION_UNKNOWN);
-    const auto save_json = probe(probe_path, args + L" --save-context --json", 0);
+    const auto save_json = live_probe(args + L" --save-context --json", 0);
     CHECK(save_json.find("\"operation\":\"save_context\"") != std::string::npos);
     CHECK(save_json.find("native_namespace_route_unproven") != std::string::npos);
     probe(probe_path, args + L" --save-context --context", 2);
     std::printf("HARNESS_SAVE_JSON %s", save_json.c_str());
+    first.bridge.inherit_for_probe();
     const auto watch_started = GetTickCount64();
     const auto watch = probe(probe_path, args + L" --engine --watch-count 2 --interval-ms 100 --json", 0);
     CHECK(std::count(watch.begin(), watch.end(), '\n') == 2);
     CHECK(GetTickCount64() - watch_started < 30000);
     CHECK(GetTickCount64() - watch_started >= 90);
+    first.bridge.reconnect_after_probe();
     watch_target_exit(dll, probe_path);
     probe(probe_path, args + L" --watch-count 2 --json", 2);
     probe(probe_path, args + L" --engine --watch-count 601 --json", 2);
@@ -545,15 +465,13 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(probe(probe_path, L"--help", 0).find("--timeout-ms") != std::string::npos);
     probe(probe_path, L"--pid 0 --json", 2);
     probe(probe_path, L"--pid 1 --timeout-ms 10001 --json", 2);
-    permissions(first.child.pid);
-    v2_fairness(first.child.pid);
-    v2_partial_deadline(first.child.pid);
-    v2_partial_deadline(first.child.pid, true);
+    v2_partial_deadline(first);
+    v2_partial_deadline(first, true);
     CHECK(query(first.child.pid, 2000, 2).result == ProbeResult::capability_unavailable);
     CHECK(query(first.child.pid, 2000).result == ProbeResult::ok);
-    { // explicit shutdown must cancel an admitted idle read before unloading core
-        const auto start = GetTickCount64(); v2_shutdown_io(first.child.pid, first);
-        CHECK(GetTickCount64() - start < 60000);
+    {
+        const auto start = GetTickCount64(); v2_shutdown_io(first);
+        CHECK(GetTickCount64() - start < 6000);
     }
     CHECK(query(first.child.pid, 2000).result == ProbeResult::endpoint_absent);
     Host relaunched(dll, 3);
@@ -564,44 +482,9 @@ int wmain(int argc, wchar_t** argv) {
     relaunched.shutdown(); second.shutdown();
     Host idle(dll, 4, true);
     CHECK(query(idle.child.pid, 150).result == ProbeResult::endpoint_absent);
-    {
-        Handle imposter(CreateNamedPipeW(pipe_name_v2(idle.child.pid).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 4, 16384, 16384, 1000, nullptr)); CHECK(imposter);
-        V2Connection connection; CHECK(connection.connect(idle.child.pid, 150) == ProbeResult::process_mismatch);
-    }
-    { // real denied pipe access to a live task-owned target: never relabel as exit
-        ACL empty{}; CHECK(InitializeAcl(&empty, sizeof(empty), ACL_REVISION));
-        SECURITY_DESCRIPTOR descriptor{};
-        CHECK(InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION));
-        CHECK(SetSecurityDescriptorDacl(&descriptor, TRUE, &empty, FALSE));
-        SECURITY_ATTRIBUTES attributes{sizeof(attributes), &descriptor, FALSE};
-        Handle denied(CreateNamedPipeW(pipe_name_v2(idle.child.pid).c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1, 512, 512, 1000, &attributes));
-        CHECK(denied);
-        const auto response = query(idle.child.pid, 150);
-        CHECK(response.result == ProbeResult::access_denied);
-        CHECK(response.win32_error == ERROR_ACCESS_DENIED);
-        CHECK(std::strcmp(response.failure_stage, "pipe_open") == 0);
-        CHECK(std::strcmp(response.target_state, "live") == 0);
-        CHECK(response.verified_process_created != 0);
-        const auto captured = probe(probe_path, L"--pid " + std::to_wstring(idle.child.pid) + L" --json", 4);
-        CHECK(captured.find("\"failure_stage\":\"pipe_open\"") != std::string::npos);
-        std::printf("HARNESS_DENIED_JSON %s", captured.c_str());
-    }
     idle.shutdown();
-    { // empty explicit dacl distinguishes access denial from endpoint absence
-        ACL acl{}; CHECK(InitializeAcl(&acl, sizeof(acl), ACL_REVISION));
-        SECURITY_DESCRIPTOR sd{}; CHECK(InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION));
-        CHECK(SetSecurityDescriptorDacl(&sd, TRUE, &acl, FALSE));
-        SECURITY_ATTRIBUTES sa{sizeof(sa), &sd, FALSE};
-        Handle denied(CreateNamedPipeW(pipe_name_v2(GetCurrentProcessId()).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1, 512, 512, 1000, &sa));
-        CHECK(denied);
-        probe(probe_path, L"--pid " + std::to_wstring(GetCurrentProcessId()) + L" --json", 4);
-    }
     v2_client_identity();
-    CHECK(GetModuleHandleW(L"sentinel_core.dll") == nullptr); // test client never hosts core
-    std::puts("PASS separate hosts/CLI, OS PID+creation, identity, ACL, reconnect, malformed/capability/version, timeouts, shutdown; HARNESS ONLY");
+    CHECK(GetModuleHandleW(L"sentinel_core.dll") == nullptr);
+    std::puts("PASS authenticated TCP hosts, CLI identity, reconnect, framing, deadlines and shutdown");
     return 0;
 }

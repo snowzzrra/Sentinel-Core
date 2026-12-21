@@ -90,6 +90,7 @@ generated::NativeResult initial_value(const generated::NativeRequest& payload) {
     return std::visit([](const auto& r) -> generated::NativeResult {
         using T = std::decay_t<decltype(r)>;
         if constexpr (std::is_same_v<T, sc_progression_request>) { sc_progression_result out{}; out.slayer_key_quantity = -1; return out; }
+        else if constexpr (std::is_same_v<T, sc_unlockables_request>) return sc_unlockables_result{};
         else if constexpr (std::is_same_v<T, sc_currency_request>) return currencies::initial(r);
         else if constexpr (std::is_same_v<T, sc_weapon_points_request>) return weapon_points::initial(r);
         else if constexpr (std::is_same_v<T, sc_inventory_request>) return inventory::initial(r);
@@ -167,6 +168,9 @@ template<class T> bool valid_request(const T& value) {
 }
 bool valid_request(const sc_mission_access_request& value) { return value.kind == 0 && value.stage_id != 0; }
 bool valid_request(const sc_progression_request& value) { return value.kind == 0; }
+bool valid_request(const sc_unlockables_request& value) {
+    return value.kind == 0 && valid_namespace_id(value.namespace_id);
+}
 bool valid_request(const sc_currency_request& value) { return currencies::valid(value); }
 bool valid_payload(const generated::NativeRequest& payload) {
     return std::visit([](const auto& value) { return valid_request(value); }, payload);

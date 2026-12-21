@@ -19,8 +19,9 @@ def unique(items, key):
         raise ValueError(f"duplicate {key}")
 
 
-def identifier(name):
-    if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+def identifier(name, *, field=False):
+    pattern = r"[a-z][a-zA-Z0-9_]*" if field else r"[a-z][a-z0-9_]*"
+    if not re.fullmatch(pattern, name):
         raise ValueError(f"invalid identifier: {name}")
 
 
@@ -74,7 +75,7 @@ def validate_fields(entry, types):
     unique(entry["fields"], "name")
     seen = {}
     for field in entry["fields"]:
-        identifier(field["name"])
+        identifier(field["name"], field=True)
         if field["type"] in WIDTHS:
             scalar_bounds(field)
         if "length_from" in field and seen.get(field["length_from"]) not in WIDTHS:
@@ -426,6 +427,7 @@ def cpp_constants(schema):
     lines = [f"inline constexpr uint32_t wire_magic = {protocol['magic']};"]
     for version in protocol["versions"]:
         lines.append(f"inline constexpr size_t header_size_{version['version']} = {version['header_size']};")
+    lines.append(f"inline constexpr uint32_t partial_frame_deadline_ms = {protocol['framing']['partial_frame_deadline_ms']};")
     for name, entries, key in (("Operation", protocol["operations"], "id"), ("WireError", protocol["wire_errors"], "id"), ("CommandId", schema["commands"], "id")):
         lines.append(f"enum class {name} : uint16_t {{ " + ", ".join(f"{e['name']} = {e[key]}" for e in entries) + " };")
     for name, value in schema["limits"].items():

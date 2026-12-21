@@ -73,6 +73,7 @@ set(identity_inputs include/sentinel_evidence.h src/currencies.h src/currencies.
   include/sentinel_weapon_points.h src/weapon_points.h src/weapon_points.cpp src/weapon_points_native.cpp
   tools/weapon_points_probe.cpp
   src/challenge_match.h src/challenge_seam_layout.h src/challenge_suppression.h src/challenge_suppression.cpp
+  src/unlockables.h src/unlockables.cpp
   include/sentinel_campaign_menu.h src/campaign_menu.h src/campaign_menu.cpp src/campaign_stages_generated.h src/fast_travel.h tools/campaign_menu_probe.cpp
   src/campaign_menu_native.h src/campaign_menu_native.cpp src/physical_contact_observer.h
   include/sentinel_inventory.h src/inventory.h src/inventory.cpp src/inventory_native.cpp
@@ -97,7 +98,7 @@ set(identity_inputs include/sentinel_evidence.h src/currencies.h src/currencies.
   src/save_sdk_write.h src/save_sdk_write.cpp
   include/sentinel_save_request.h src/save_readback.h src/save_readback.cpp
   src/save_backup.h src/save_backup.cpp src/save_submission.h src/save_submission.cpp
-  src/save_recovery.h src/save_recovery.cpp
+  src/save_recovery.h src/save_recovery.cpp src/save_remote.cpp
   tools/backup_probe.cpp tools/installation_probe.h tools/installation_probe.cpp
   include/sentinel_save_installation.h src/save_installation.h src/save_installation.cpp
   tools/prepare_vanilla_backup.py tools/compare_vanilla_campaign.py
@@ -114,7 +115,9 @@ set(identity_inputs include/sentinel_evidence.h src/currencies.h src/currencies.
   third_party/minhook/src/hde/table64.h third_party/minhook/src/hde/pstdint.h
   third_party/minhook/LICENSE.txt third_party/minhook/NOTICE
   include/sentinel_inspection.h src/core.cpp src/inspection_server.h src/inspection_server.cpp
-  src/inspection_client.cpp src/pipe_io.h src/client_payload.h src/client_payload.cpp src/inspection_names.cpp tools/probe_v2.h tools/probe_v2.cpp
+  src/inspection_observer.cpp src/inspection_stream.h src/win_io.h
+  src/inspection_tcp.h src/inspection_tcp.cpp src/inspection_discovery.cpp
+  src/inspection_client.cpp src/client_payload.h src/client_payload.cpp src/inspection_names.cpp tools/probe_v2.h tools/probe_v2.cpp
   src/protocol_dispatch.cpp src/protocol_v2.h src/protocol_v2.cpp tools/probe.cpp
   protocol/schema.json tools/generate_protocol.py
   bootstrap/proxy.cpp bootstrap/msimg32.def.in bootstrap/forwarders.cpp bootstrap/forwarders.asm)
@@ -136,11 +139,12 @@ add_custom_command(OUTPUT "${sc_protocol_header}" "${sc_protocol_source}" "${sc_
     --output-root "${sc_protocol_output}"
   DEPENDS protocol/schema.json tools/generate_protocol.py
   VERBATIM)
+include_directories(BEFORE "${sc_protocol_output}/include")
 add_library(sentinel_protocol STATIC src/protocol_v2.cpp src/client_payload.cpp src/inspection_names.cpp src/commands.cpp "${sc_protocol_source}" "${sc_protocol_header}")
 target_link_libraries(sentinel_protocol PUBLIC bcrypt)
 target_include_directories(sentinel_protocol PUBLIC "${sc_protocol_output}/include" include src)
 add_library(sentinel_inspection_client STATIC src/inspection_client.cpp)
-target_link_libraries(sentinel_inspection_client PUBLIC sentinel_protocol)
+target_link_libraries(sentinel_inspection_client PUBLIC sentinel_protocol ws2_32)
 add_library(sentinel_save_storage STATIC src/save_storage.cpp src/prelaunch.cpp)
 target_include_directories(sentinel_save_storage PUBLIC src)
 target_link_libraries(sentinel_save_storage PUBLIC bcrypt)
@@ -167,7 +171,8 @@ add_library(sentinel_save_session STATIC src/save_session.cpp src/save_installat
 target_link_libraries(sentinel_save_session PUBLIC sentinel_save_storage sentinel_observer)
 target_sources(sentinel_save_session PRIVATE src/save_restart.cpp bootstrap/forwarders.asm)
 target_compile_definitions(sentinel_save_session PRIVATE "$<$<COMPILE_LANGUAGE:ASM_MASM>:SC_CAMPAIGN_DISPATCH>")
-target_sources(sentinel_save_session PRIVATE src/save_recovery.cpp)
+target_sources(sentinel_save_session PRIVATE src/save_recovery.cpp src/save_remote.cpp)
+target_link_libraries(sentinel_save_session PRIVATE advapi32)
 # Fault controls and the storage copy belong only to synthetic test targets.
 add_library(sentinel_fault_storage STATIC src/save_storage.cpp src/prelaunch.cpp)
 target_include_directories(sentinel_fault_storage PRIVATE include tests third_party/minhook/include PUBLIC src)
@@ -193,8 +198,10 @@ target_link_libraries(sentinel_native_model PUBLIC sentinel_save_session)
 add_library(sentinel_native STATIC src/native_target.cpp src/native_runtime.cpp src/combat_native.cpp src/save_native_hooks.cpp src/save_campaign_native.cpp src/campaign_menu_native.cpp)
 target_link_libraries(sentinel_native PUBLIC sentinel_native_model sentinel_observer sentinel_minhook sentinel_save_session)
 
-add_library(sentinel_core SHARED src/core.cpp src/inspection_server.cpp src/protocol_dispatch.cpp src/startup_log.cpp)
-target_link_libraries(sentinel_core PRIVATE sentinel_protocol sentinel_native advapi32 bcrypt)
+set(sc_inspection_sources src/core.cpp src/inspection_server.cpp src/inspection_observer.cpp
+  src/inspection_tcp.cpp src/inspection_discovery.cpp src/protocol_dispatch.cpp src/startup_log.cpp)
+add_library(sentinel_core SHARED ${sc_inspection_sources})
+target_link_libraries(sentinel_core PRIVATE sentinel_protocol sentinel_native advapi32 bcrypt ws2_32)
 target_include_directories(sentinel_core PUBLIC include)
 
 target_compile_definitions(sentinel_core PRIVATE SC_BUILDING_CORE
@@ -244,13 +251,17 @@ target_link_libraries(sentinel_save_storage_tests PRIVATE sentinel_fault_storage
 add_test(NAME isolated_save_storage_contract COMMAND sentinel_save_storage_tests)
 set_tests_properties(isolated_save_storage_contract PROPERTIES TIMEOUT 30)
 
+add_library(sentinel_test_bridge STATIC tests/inspection_tcp.cpp tests/tcp_bridge.h)
+target_compile_definitions(sentinel_test_bridge PRIVATE SC_TEST_BRIDGE SC_BUILD_ID="${SC_BUILD_ID}")
+target_link_libraries(sentinel_test_bridge PUBLIC sentinel_protocol sentinel_save_storage advapi32 ws2_32)
+
 # Separate test executable with explicit fixture adapters. The production Core
 # never compiles SC_NATIVE_TESTING or accepts an address/callback through IPC.
-add_executable(sentinel_native_host tests/native_host.cpp tests/protocol_v2.cpp src/core.cpp src/inspection_server.cpp src/protocol_dispatch.cpp src/startup_log.cpp
+add_executable(sentinel_native_host tests/native_host.cpp tests/protocol_v2.cpp ${sc_inspection_sources}
   src/native_runtime.cpp src/combat_native.cpp src/ap_controls_native.cpp src/native_target.cpp src/save_native_hooks.cpp src/save_campaign_native.cpp src/campaign_menu_native.cpp)
 target_include_directories(sentinel_native_host PRIVATE tests)
 target_link_libraries(sentinel_native_host PRIVATE sentinel_native_model sentinel_observer sentinel_fault_minhook
-  sentinel_inspection_client sentinel_save_session advapi32 bcrypt)
+  sentinel_inspection_client sentinel_test_bridge sentinel_save_session advapi32 bcrypt ws2_32)
 target_compile_definitions(sentinel_native_host PRIVATE SC_WIRE_V2_FIXTURE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wire/v2.json" SC_BUILDING_CORE SC_NATIVE_TESTING
   SC_VERSION="${SC_FULL_VERSION}" SC_BUILD_ID="${SC_BUILD_ID}")
 add_dependencies(sentinel_native_host sentinel_probe)
@@ -258,16 +269,22 @@ add_test(NAME protocol_v2_contract COMMAND sentinel_native_host "$<TARGET_FILE:s
 set_tests_properties(protocol_v2_contract PROPERTIES TIMEOUT 60)
 
 add_executable(sentinel_inspection_tests tests/inspection.cpp)
-target_link_libraries(sentinel_inspection_tests PRIVATE sentinel_inspection_client sentinel_save_storage advapi32)
+target_link_libraries(sentinel_inspection_tests PRIVATE sentinel_inspection_client sentinel_test_bridge)
 add_dependencies(sentinel_inspection_tests sentinel_core sentinel_probe)
 add_test(NAME live_inspection_contract COMMAND sentinel_inspection_tests "$<TARGET_FILE:sentinel_core>" "$<TARGET_FILE:sentinel_probe>")
 set_tests_properties(live_inspection_contract PROPERTIES TIMEOUT 40)
 add_test(NAME save_prelaunch_owner_contract COMMAND sentinel_inspection_tests "$<TARGET_FILE:sentinel_core>" "$<TARGET_FILE:sentinel_probe>" --prelaunch)
 set_tests_properties(save_prelaunch_owner_contract PROPERTIES TIMEOUT 15)
 
+add_executable(sentinel_tcp_host tests/inspection_tcp.cpp src/inspection_discovery.cpp)
+target_link_libraries(sentinel_tcp_host PRIVATE sentinel_core sentinel_protocol sentinel_save_storage advapi32 bcrypt ws2_32)
+add_test(NAME inspection_tcp_contract COMMAND sentinel_tcp_host "$<TARGET_FILE:sentinel_core>")
+set_tests_properties(inspection_tcp_contract PROPERTIES TIMEOUT 35 LABELS "pillar;wire")
+
 foreach(target sentinel_native sentinel_campaign_tests sentinel_native_host)
   target_sources(${target} PRIVATE src/engine/hooks/hook_set.cpp)
   target_sources(${target} PRIVATE src/command_registry.cpp)
+  target_sources(${target} PRIVATE src/unlockables.cpp)
   target_sources(${target} PRIVATE src/weapon_points_native.cpp src/challenge_suppression.cpp src/inventory_native.cpp src/arsenal_native.cpp src/runes_native.cpp src/special_native.cpp src/ap_controls_native.cpp src/expanded_native.cpp
     src/features/expanded/movement_native.cpp
     src/features/expanded/recipes_native.cpp
@@ -302,6 +319,8 @@ target_compile_definitions(sentinel_campaign_tests PRIVATE SC_FAULT_HOOK_RUNNER)
 
 add_test(NAME test_interrupted_metadata_blocks_unsafe_resume COMMAND sentinel_save_storage_tests --metadata)
 add_test(NAME checkpoint_reader_plan_contract COMMAND sentinel_save_storage_tests --checkpoint-plan)
+add_test(NAME steam_remote_inventory_contract COMMAND sentinel_save_storage_tests --steam-remote)
+set_tests_properties(steam_remote_inventory_contract PROPERTIES TIMEOUT 30 RESOURCE_LOCK synthetic_native_provider_root)
 add_test(NAME checkpoint_probe_archive_contract COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/checkpoint_probe.py"
   "$<TARGET_FILE:sentinel_campaign_tests>" "$<TARGET_FILE:sentinel_probe>" "${sc_test_temp}")
 set_tests_properties(checkpoint_probe_archive_contract PROPERTIES TIMEOUT 180)

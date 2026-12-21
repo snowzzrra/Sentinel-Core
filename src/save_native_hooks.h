@@ -10,6 +10,7 @@ inline constexpr uint32_t steam_20260818_routes = startup_route | collector_rout
     campaign_routes | profile_route | provider_identity_route | metadata_route;
 // worker/bootstrap preparation, never dllmain or an ipc dispatch operation
 void configure_prelaunch();
+void finish_tcp_startup(bool inspection_only, HANDLE stop);
 bool owner_retained();
 // production read-only helper/import validation, shared with the controlled host
 bool validate_native_helpers(Installation&, engine::Memory&, const engine::Image&, uintptr_t& initializer);

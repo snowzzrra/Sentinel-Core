@@ -3,7 +3,7 @@
 // Locator/layout facts adapted from DoomEternal-AP-Mod native/client/game_state_probe.cpp
 // at 760b7d98e22a6aa67db36dd0533c794e9dd14032 (MIT, same copyright).
 #include "engine_observer.h"
-#include "pipe_io.h"
+#include "win_io.h"
 #include <bcrypt.h>
 #include <algorithm>
 #include <cstring>
@@ -66,9 +66,7 @@ uint32_t hash_file_data(HANDLE file, HANDLE event, BCRYPT_HASH_HANDLE hash, uint
     return reason;
 }
 
-uint32_t disk_hash(const wchar_t* path, char (&out)[65], HANDLE stop, uint64_t deadline) {
-    Handle file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+uint32_t file_hash(const Handle& file, char (&out)[65], HANDLE stop, uint64_t deadline) {
     if (!file) return SC_REASON_READ_FAILED;
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file.value, &size) || size.QuadPart <= 0 || size.QuadPart > 256 * 1024 * 1024)
@@ -98,6 +96,23 @@ uint32_t disk_hash(const wchar_t* path, char (&out)[65], HANDLE stop, uint64_t d
     }
     return reason;
 }
+
+uint32_t disk_hash(const wchar_t* path, char (&out)[65], HANDLE stop, uint64_t deadline) {
+    Handle file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    return file_hash(file, out, stop, deadline);
+}
+}
+
+void* map_verified_host(HANDLE stop, uint64_t deadline) {
+    wchar_t path[32768]{};
+    const auto length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (!length || length >= std::size(path)) return nullptr;
+    Handle file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+    char digest[65]{};
+    if (file_hash(file, digest, stop, deadline) || std::strcmp(digest, builds::steam_20260818().hash)) return nullptr;
+    Handle mapping(CreateFileMappingW(file.value, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr));
+    return mapping ? MapViewOfFile(mapping.value, FILE_MAP_READ, 0, 0, 0) : nullptr;
 }
 
 bool add(uintptr_t address, size_t offset, size_t width, uintptr_t& result) {

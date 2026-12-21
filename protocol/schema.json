@@ -22,6 +22,7 @@
       }
     ],
     "operations": [
+      {"id": 0, "name": "prepare", "envelope": "submission", "result": "command_reference"},
       {"id": 1, "name": "read", "envelope": "read_envelope", "result": "typed_observation"},
       {"id": 2, "name": "submit", "envelope": "submission", "result": "command_reply"},
       {"id": 3, "name": "query", "envelope": "command_reference", "result": "command_reply"},
@@ -38,7 +39,7 @@
     ],
     "command_errors": ["duplicate_mismatch", "identity_capacity", "unsupported_revision", "effect_unknown"],
     "framing": {"partial_frame_deadline_ms": 1000, "connection_workers": 4, "outstanding_per_connection": 1, "pipelining": false, "fragmentation": false},
-    "v2_bodies": {"submit": ["submission", "typed_payload"], "read": ["read_envelope", "typed_payload"], "command_response": ["command_response", "optional_typed_result"], "read_response": ["scope", "typed_result"], "command_error": ["none", "duplicate_mismatch", "identity_capacity", "unsupported_revision", "not_found", "malformed", "not_terminal", "token_mismatch", "effect_unknown"]}
+    "v2_bodies": {"prepare": ["submission", "typed_payload"], "prepare_response": ["command_reference"], "submit": ["submission", "typed_payload"], "read": ["read_envelope", "typed_payload"], "command_response": ["command_response", "optional_typed_result"], "read_response": ["scope", "typed_result"], "command_error": ["none", "duplicate_mismatch", "identity_capacity", "unsupported_revision", "not_found", "malformed", "not_terminal", "token_mismatch", "effect_unknown"]}
   },
   "limits": {"execution_deadline_ms": [1, 5000], "command_id_bytes": [1, 128], "namespace_bytes": 64, "process_namespace": "0000000000000000000000000000000000000000000000000000000000000000", "backup_campaign": [0, 2], "backup_slot": [0, 11], "backup_work_ms": [1, 60000], "weapon_grant": [1, 117], "signed_balance_max": 2147483647, "inventory_weapons_mask": 1023, "inventory_equipment_mask": 31, "capacity_tier": [0, 4], "arsenal_mods_mask": 8191, "arsenal_masteries_mask": 8191, "arsenal_upgrade_mask": 268435455, "runes_normal_mask": 511, "runes_support_mask": 7, "rune_selection": [-1, 8], "special_balance_max": 1000, "campaign_rows": 27, "campaign_challenges": 3, "campaign_rewards": 17, "automap_bits": 5056, "automap_words": 79, "combat_maps": 64, "console_text_bytes": 2047},
   "identity": {"owner": "caller_durably_before_transmission", "key": ["instance_id", "command_id"], "immutable": ["command_type", "payload_revision", "namespace", "pid", "process_created", "instance_id", "generation", "save_binding", "execution_deadline", "payload"], "fingerprint": "sha256_canonical_immutable_submission", "excluded": ["correlation_id", "arrival_timestamp"], "same_fingerprint": "return_existing_state", "different_fingerprint": "duplicate_mismatch_preserve_existing", "restart": "effect_unknown_no_cross_process_exactly_once"},
@@ -1184,6 +1185,35 @@
         {"name": "mastery_proof", "type": "u8", "count": 13, "enum": [0]}
       ]
     },
+    {"name": "unlockables_observe_payload", "fields": []},
+    {
+      "name": "sc_unlockable_record",
+      "fields": [
+        {"name": "unlockable", "type": "u8", "count": 80},
+        {"name": "validity", "type": "u8", "enum": [0, 1]},
+        {"name": "numUnlockableRules", "type": "u32", "max": 1},
+        {"name": "rule_0_statname", "type": "u8", "count": 80},
+        {"name": "rule_0_statCount", "type": "i32", "min": 0},
+        {"name": "rule_0_statDuration", "type": "i32", "min": 0},
+        {"name": "rule_0_satisfied", "type": "u8", "enum": [0, 1]},
+        {"name": "unlockableIsUnlocked", "type": "u8", "enum": [0, 1]}
+      ]
+    },
+    {
+      "name": "sc_unlockables_result",
+      "fields": [
+        {"name": "execution", "type": "sc_diagnostic_result"},
+        {"name": "before_scope", "type": "sc_evidence_scope"},
+        {"name": "after_scope", "type": "sc_evidence_scope"},
+        {"name": "checkpoint_revision", "type": "u64"},
+        {"name": "death_sequence", "type": "u64"},
+        {"name": "death_sequence_valid", "type": "u8", "enum": [0, 1]},
+        {"name": "records", "type": "sc_unlockable_record", "count": 32}
+      ],
+      "constraints": [
+        {"kind": "uniqueness", "field": "records", "keys": ["unlockable"]}
+      ]
+    },
     {
       "name": "mission_access_observe_payload",
       "fields": [
@@ -1890,6 +1920,27 @@
       "revision_types": [
         {"revision": 1, "payload_variants": ["mission_access_observe_payload"]}
       ]
+    },
+    {
+      "id": 56,
+      "name": "read_unlockables",
+      "payload_revisions": [1],
+      "operations": ["read"],
+      "payload": {
+        "tag_type": "u32",
+        "variants": [
+          {"tag": 0, "name": "observe", "type": "unlockables_observe_payload", "operation": "read", "admission": "G", "effect": "observation", "execution": "native_frame", "availability": "unlockables"}
+        ]
+      },
+      "result": "sc_unlockables_result",
+      "admission": "G",
+      "availability": "unlockables",
+      "execution": "native_frame",
+      "evidence": "feature_result",
+      "ack": "none",
+      "revision_types": [
+        {"revision": 1, "payload_variants": ["unlockables_observe_payload"]}
+      ]
     }
   ],
   "constraint_vocabulary": {"range": "field min/max", "enum": "field enum", "mask": "field mask", "zero": "field const=0", "conditional": "closed variant fields selected by tag", "uniqueness": "array keys checked before encode and after decode", "checked_arithmetic": "type constraints checked before encode and after decode"},
@@ -1921,7 +1972,8 @@
     {"command": "support_dump", "request": "::sc_command_request", "result": "::sc_command_result"},
     {"command": "currencies", "request": "::sc_currency_request", "result": "::sc_currency_result", "transfer": "currency_request"},
     {"command": "progression", "request": "::sc_progression_request", "result": "::sc_progression_result", "transfer": "progression_request"},
-    {"command": "mission_access", "request": "::sc_mission_access_request", "result": "::sc_mission_access_result", "transfer": "mission_access_request"}
+    {"command": "mission_access", "request": "::sc_mission_access_request", "result": "::sc_mission_access_result", "transfer": "mission_access_request"},
+    {"command": "read_unlockables", "request": "::sc_unlockables_request", "result": "::sc_unlockables_result", "transfer": "unlockables_request"}
   ],
   "native_fields": [
     {
@@ -2107,6 +2159,13 @@
     },
     {
       "name": "progression_request",
+      "fields": [
+        {"member": "kind", "type": "u32"},
+        {"member": "namespace_id", "type": "text"}
+      ]
+    },
+    {
+      "name": "unlockables_request",
       "fields": [
         {"member": "kind", "type": "u32"},
         {"member": "namespace_id", "type": "text"}

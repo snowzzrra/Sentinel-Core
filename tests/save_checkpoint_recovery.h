@@ -2,6 +2,7 @@
 struct NativeDisk {
     fs::path path;
     std::vector<std::string> names;
+    std::function<void()> on_count;
     static uint64_t owner(uintptr_t) { return 76561198000000001ull; }
     static bool put(uintptr_t self,const char* key,const void* bytes,int32_t size) {
         const auto path=reinterpret_cast<NativeDisk*>(self)->path/fs::path(key);
@@ -24,6 +25,7 @@ struct NativeDisk {
     }
     static int32_t count(uintptr_t self) {
         auto& disk=*reinterpret_cast<NativeDisk*>(self); disk.names.clear();
+        if (disk.on_count) disk.on_count();
         for (const auto& file:fs::recursive_directory_iterator(disk.path)) if (file.is_regular_file())
             disk.names.push_back(fs::relative(file.path(),disk.path).generic_string());
         return static_cast<int32_t>(disk.names.size());
@@ -75,6 +77,78 @@ void seed_protocol(const std::wstring& root,bool legacy=false) {
     CHECK(lease->backup_transport(metadata,TransportSource::copy,&source,copy).ok());
     CHECK(lease->stage_checkpoint(transaction,fs::path(copy.path).filename().wstring()).ok());
     CHECK(lease->receipt_checkpoint(transaction).ok()); CHECK(lease->commit_checkpoint(transaction).ok());
+}
+void steam_remote_inventory(Fixture& fixture) {
+    using namespace sentinel::save;
+    const auto root = fixture.path + L"\\steam";
+    seed_protocol(root);
+    const auto value = metadata_descriptor(root);
+    std::unique_ptr<Namespace> lease;
+    CHECK(reopen(value, lease).ok());
+    NativeDisk disk{fs::path(root) / "provider", {}};
+    auto transport = disk.transport();
+    transport.app_directory = root;
+    const auto prefix = lease->metadata().native_root + "/GAME-AUTOSAVE0/";
+    const auto remote = fs::path(root) / "remote" / prefix;
+    fs::create_directories(remote);
+    const auto cache = root + L"\\remotecache.vdf";
+    const auto details = (remote / "game.details").wstring();
+    write(details, confirmed_bytes[0]);
+    write((remote / "game_duration.dat").wstring(), confirmed_bytes[1]);
+    const auto record = [&](const std::string& file, size_t bytes) {
+        return "\"" + prefix + file + "\" { \"root\" \"0\" \"size\" \"" + std::to_string(bytes) + "\" }\n";
+    };
+    const auto duration = record("game_duration.dat", confirmed_bytes[1].size());
+    const auto pair = record("game.details", confirmed_bytes[0].size()) + duration;
+    const auto vdf = [](const std::string& body) { return "\"782330\" { " + body + " }"; };
+    const auto refused = [&](const char* reason, const char* file) {
+        const auto result = recover_checkpoint(*lease, value, transport);
+        CHECK(!result.complete && !result.mutated && result.quarantine.empty());
+        CHECK(std::string_view(result.reason) == reason && result.inventory.file == file);
+        std::string journal;
+        CHECK(lease->recovery_record(false, journal).win32_error == ERROR_FILE_NOT_FOUND);
+    };
+    refused("remote_missing", "remotecache.vdf");
+    write(cache, "\"782330\" {");
+    refused("remote_cache_parse_error", "remotecache.vdf");
+    write(cache, vdf(record("../escape", 1)));
+    refused("remote_cache_unsafe_path", "escape");
+    write(cache, vdf(pair + record("GAME.DETAILS", 1)));
+    refused("remote_cache_duplicate", "GAME.DETAILS");
+    write(cache, vdf(record("game.details", 1) + duration));
+    refused("remote_cache_size_mismatch", "game.details");
+    write(cache, vdf(pair));
+    CHECK(DeleteFileW(details.c_str()));
+    refused("remote_missing", "game.details");
+    write(details, confirmed_bytes[0]);
+
+    unsigned reads = 0;
+    disk.on_count = [&] {
+        if (++reads == 1) write(cache, vdf("\"ChangeNumber\" \"7\" " + pair));
+    };
+    const auto recovered = recover_checkpoint(*lease, value, transport);
+    CHECK(recovered.complete && !recovered.mutated && reads >= 3);
+    reads = 0;
+    disk.on_count = [&] {
+        write(cache, vdf("\"ChangeNumber\" \"" + std::to_string(++reads) + "\" " + pair));
+    };
+    refused("remote_changed_during_read", "remotecache.vdf");
+    CHECK(reads <= 5);
+    disk.on_count = {};
+    write(cache, vdf(pair));
+    write(details, "short");
+    Session owner;
+    CHECK(owner.configure(value, std::move(lease)).ok());
+    owner.install(0x1000, 0x2000, required_routes);
+    CHECK(owner.startup_enter(0x1000, 0x2000, GetCurrentThreadId()));
+    CHECK(!owner.recover_startup(transport));
+    const auto trace = owner.btrace.snapshot();
+    for (const auto* event : {&trace.first_failure, &trace.stages[static_cast<size_t>(BStage::resume)],
+                              &trace.stages[static_cast<size_t>(BStage::checkpoint_recovery)]}) {
+        CHECK(event->status == BStatus::refused && event->remote_file == "game.details");
+        CHECK(std::string_view(event->predicate) == "remote_size_mismatch");
+    }
+    CHECK(read((disk.path / prefix / "game.details").wstring()) == confirmed_bytes[0]);
 }
 bool protocol_select(Namespace& lease, NativeDisk& disk, const std::wstring& phase,
                      const std::function<void()>& inject) {
@@ -500,6 +574,11 @@ void protocol_explicit_recovery(Fixture& fixture) {
         CHECK(lease->discard_checkpoint(candidate.side).ok());
         disk.write(directory+"game.details",details); disk.write(directory+"game_duration.dat",duration);
         value.campaign.intent=CampaignIntent::recover; value.campaign.recovery_basename=candidate.archive;
+        auto broken = disk.transport();
+        broken.name = [](uintptr_t, int32_t, int32_t*) -> const char* { return nullptr; };
+        const auto unreadable = sentinel::save::recover_campaign(*lease, value, broken);
+        CHECK(!unreadable.complete && !unreadable.mutated && unreadable.inventory.index == 0);
+        CHECK(std::string_view(unreadable.reason) == "remote_filename_unreadable");
         if (!attempt) {
             CheckpointWrite pending; CHECK(lease->begin_checkpoint(value,NativeDisk::owner(0),pending).ok());
             const auto missing=(disk.path/fs::path(directory+"game.details")).wstring();

@@ -11,12 +11,14 @@
 #include "deathlink.h"
 #include "commands_native.h"
 #include "native_target.h"
+#include "save_startup_gate.h"
 #include "save_native_hooks.h"
 #include "save_campaign_native.h"
 #include "campaign_menu.h"
 #include "campaign_menu_native.h"
 #include "automap_diagnostics.h"
 #include "challenge_suppression.h"
+#include "unlockables.h"
 #include "fast_travel.h"
 #include "save_session.h"
 #include "context_observer.h"
@@ -590,8 +592,15 @@ void observe_mission_access(uint32_t why, uintptr_t player, bool recovery_pendin
         campaign_menu::menu().destination_ready(evidence_scope(scope, facts.current_map));
 }
 void invalidate_changed_evidence(generated::NativeResult& result, uint64_t stamp, const std::array<uint8_t, 16>& token) {
-    if (epoch.load(std::memory_order_acquire) == stamp && !fault.load(std::memory_order_acquire) &&
-        save::session().accepts_requests() && token == save::session().binding_token()) return;
+    const bool current = epoch.load(std::memory_order_acquire) == stamp && !fault.load(std::memory_order_acquire) &&
+        save::session().accepts_requests() && token == save::session().binding_token();
+    if (auto* out = std::get_if<sc_unlockables_result>(&result)) {
+        auto after = native::evidence_scope();
+        if (!current) after.readiness = SC_EVIDENCE_UNPROVEN;
+        unlockables::finish(*out, after, save::session().campaign_run.snapshot().checkpoint);
+        return;
+    }
+    if (current) return;
     std::visit([](auto& value) {
         using T = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<T, sc_currency_result> || std::is_same_v<T, sc_progression_result>)
@@ -852,6 +861,8 @@ static void finish_frame_recovery(bool pending, bool gameplay, uintptr_t player,
     const bool admitted = !why && gameplay;
     observe_frame_recovery(pending, admitted, stamp, map, player, scope, facts);
     verify_frame_scope(stamp, map, facts, why, detail);
+    ap_controls::poll_refill(why || pending ? 0 : player, stamp);
+    verify_frame_scope(stamp, map, facts, why, detail);
     commands::manual_tick(why ? 0 : player, stamp, []() { return epoch.load(std::memory_order_acquire); },
                           pending && (!admitted || !why));
 }
@@ -982,7 +993,7 @@ void free_detour(uintptr_t root, uintptr_t slot) {
 
 void prepare(const Snapshot& identity) {
     combat::prepare(identity);
-    save::configure_prelaunch();
+    save::session().installation.initialize();
     AcquireSRWLockExclusive(&lock);
     status = {}; status.size = sizeof(status); status.abi_version = SC_NATIVE_ABI_VERSION;
     bound_generation = 0; bound_map_address = 0; bound_map_name = {};
@@ -1072,6 +1083,7 @@ void install_optional_domains(uint32_t why, HANDLE stop_event) {
     // validate the currency seam after WUP patches the shared entry.
     if (!why && !stopping.load(std::memory_order_acquire)) weapon_points::install(binding, stop_event);
     if (!why && !stopping.load(std::memory_order_acquire)) challenge::install(binding, stop_event);
+    if (!why && !stopping.load(std::memory_order_acquire)) unlockables::install(binding, stop_event);
     if (!why && !stopping.load(std::memory_order_acquire)) inventory::install(binding);
     if (!why && !stopping.load(std::memory_order_acquire)) arsenal::install(binding, stop_event);
     if (!why && !stopping.load(std::memory_order_acquire)) runes::install(binding);
@@ -1139,6 +1151,13 @@ static void rollback_runtime(RuntimeAttempt& attempt, uint32_t why, HANDLE stop_
         status.reason = why; status.coverage = 0; status.availability = SC_NATIVE_DISABLED;
         ReleaseSRWLockExclusive(&lock);
 }
+static bool complete_runtime_start(HANDLE stop_event) {
+#ifdef SC_NATIVE_TESTING
+    if (fixture_active && save::startup_gate.outcome() == save::StartupGate::State::ready)
+        return save::session().state() == save::SessionState::prepared;
+#endif
+    return save::complete_native_installation(true, stop_event);
+}
 static uint32_t publish_runtime_hooks(uint32_t why, HANDLE stop_event, const sc_native_snapshot& initial) {
     if (!why) {
         AcquireSRWLockExclusive(&lock);
@@ -1146,7 +1165,7 @@ static uint32_t publish_runtime_hooks(uint32_t why, HANDLE stop_event, const sc_
         status.reason = SC_NATIVE_NONE; status.coverage = 7; status.availability = SC_NATIVE_ENABLED;
         accepting.store(true, std::memory_order_release);
         ReleaseSRWLockExclusive(&lock);
-        if (!save::complete_native_installation(true, stop_event) || stopping.load(std::memory_order_acquire) ||
+        if (!complete_runtime_start(stop_event) || stopping.load(std::memory_order_acquire) ||
             (stop_event && WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT)) {
             accepting.store(false, std::memory_order_release);
             why = stopping.load(std::memory_order_acquire) ? SC_NATIVE_CANCELLED : SC_NATIVE_BINDING_FAILED;
@@ -1177,7 +1196,8 @@ static void install_runtime_hooks(save::Installation& installation, engine::Loca
             if (testing::real_hook_targets()) {
     #endif
             if (!why && !stopping.load(std::memory_order_acquire)) save::install_native_hooks(binding, stop_event);
-            if (!why && save::session().campaign_requested() && save::session().state() != save::SessionState::prepared)
+            if (!why && (save::startup_gate.tcp() || save::session().campaign_requested()) &&
+                save::session().state() != save::SessionState::prepared)
                 why = SC_NATIVE_BINDING_FAILED;
             install_domains(why, memory, installation, stop_event);
     #ifdef SC_NATIVE_TESTING
@@ -1193,9 +1213,10 @@ void start(const engine::Binding& source, const Snapshot& identity, HANDLE stop_
     auto& installation = save::session().installation;
     (void)context::observation_clock(); // cache qpc frequency before any hook is reachable
     AcquireSRWLockExclusive(&startup);
+    struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&startup); } } unlock;
     if (pinned.load(std::memory_order_acquire) || hook_residue.load(std::memory_order_acquire) ||
         stopping.load(std::memory_order_acquire)) {
-        ReleaseSRWLockExclusive(&startup); return;
+        return;
     }
     accepting.store(false, std::memory_order_release);
     binding = source;
@@ -1235,7 +1256,6 @@ void start(const engine::Binding& source, const Snapshot& identity, HANDLE stop_
     if (!initial.reason && !stopping.load() && WaitForSingleObject(stop_event, 0) == WAIT_TIMEOUT) {
         install_runtime_hooks(installation, memory, targets, stop_event, initial);
     }
-    ReleaseSRWLockExclusive(&startup);
 }
 bool gameplay_admitted() { return !ap_controls::input_inhibited() && gameplay_admitted_locked_scope(); }
 bool checkpoint_loading() {
@@ -1363,6 +1383,11 @@ Diagnostics::Reply submit(const generated::submission& submission, const generat
     if (publication) return complete_publication(*publication, out.reference, *handler);
     return out;
 }
+void cancel_remote() {
+    AcquireSRWLockExclusive(&lock);
+    std::unique_ptr<SRWLOCK, decltype(&ReleaseSRWLockExclusive)> guard(&lock, ReleaseSRWLockExclusive);
+    diagnostics.cancel_remote(GetTickCount64());
+}
 Diagnostics::Reply query(const generated::command_reference& reference, bool cancel) {
     AcquireSRWLockExclusive(&lock);
     std::unique_ptr<SRWLOCK, decltype(&ReleaseSRWLockExclusive)> guard(&lock, ReleaseSRWLockExclusive);
@@ -1471,6 +1496,7 @@ sc_command_result command_result(const sc_command_request& request, bool cancel,
     ReleaseSRWLockExclusive(&lock); return out;
 }
 bool stop() {
+    if (save::startup_gate.tcp()) save::cancel_native_installation();
     expanded::stop();
     ap_controls::stop();
     combat::stop();

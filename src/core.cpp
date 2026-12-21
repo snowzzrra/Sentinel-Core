@@ -1,10 +1,13 @@
 #include "startup_log.h"
 #include "inspection_server.h"
-#include "pipe_io.h"
+#include "inspection_tcp.h"
+#include "save_native_hooks.h"
+#include "win_io.h"
 #include "engine_observer.h"
 #include "context_observer.h"
 #include "save_observer.h"
 #include "save_session.h"
+#include "save_startup_gate.h"
 #include "sentinel_save_installation.h"
 #include "native_runtime.h"
 #include "combat_native.h"
@@ -28,6 +31,31 @@ sc_result record(sc_result result, const char* message) {
         OutputDebugStringA(message);
     }
     return result;
+}
+bool published() noexcept {
+    try {
+        sentinel::tcp::Publication publication;
+        return sentinel::tcp::discover(publication);
+    } catch (...) { return false; }
+}
+DWORD start_service() {
+    if (!published()) return ERROR_SUCCESS;
+    sentinel::save::configure_prelaunch();
+    sentinel::startup_log::record(current);
+    auto& gate = sentinel::save::startup_gate;
+    if (!gate.pending()) return ERROR_SUCCESS;
+    // both workers need the snapshot lock, including during failed startup cleanup
+    current.service_error = ERROR_SUCCESS;
+    ReleaseSRWLockExclusive(&lock);
+    auto error = sentinel::start_inspection();
+    AcquireSRWLockExclusive(&lock);
+    if (!error) error = current.service_error;
+    if (error) {
+        gate.fail();
+        sentinel::save::session().reject(sentinel::save::SessionFault::installation);
+        sentinel::startup_log::record(current);
+    }
+    return error;
 }
 }
 
@@ -178,12 +206,12 @@ sc_result sc_initialize(uint32_t abi, uint64_t required) {
                 sentinel::startup_log::record(current);
                 sentinel::native::prepare(current);
                 sentinel::startup_log::record(current);
-                error = sentinel::start_inspection();
+                error = start_service();
             }
             current.service_error = error;
             current.service = error == ERROR_SUCCESS ? sentinel::ServiceState::listening : sentinel::ServiceState::failed;
             result = record(error == ERROR_SUCCESS ? SC_OK : SC_INSPECTION_FAILURE,
-                error == ERROR_SUCCESS ? "[Sentinel Core " SC_VERSION " build=" SC_BUILD_ID "] ready: local inspection; read-only observer pending, gameplay unprobed\n" :
+                error == ERROR_SUCCESS ? "[Sentinel Core " SC_VERSION " build=" SC_BUILD_ID "] initialized\n" :
                     "[Sentinel Core] initialized; inspection start failed\n");
         } else current.core.last_result = SC_OK;
     }

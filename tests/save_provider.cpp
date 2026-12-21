@@ -122,6 +122,10 @@ static void provider_filename_case(const std::function<std::unique_ptr<Session>(
     const auto original = remote.files;
     const bool accepted = test == 0 || test == 4 || test == 7;
     REQUIRE(provider_initialized(*owner, memory, memory.manager, calls) == accepted);
+    storage::TransportMetadata metadata;
+    const RecoveryTransport transport{remote_pointer, nullptr, write, read, exists, size, count, name};
+    REQUIRE(snapshot_campaign_files(transport, owner->native_root() + "/GAME-AUTOSAVE0", metadata) == accepted);
+    REQUIRE(metadata.files.empty());
     REQUIRE(remote.files.front() == original.front());
     REQUIRE(remote.writes == (accepted ? 1u : 0u));
     if (!accepted) {

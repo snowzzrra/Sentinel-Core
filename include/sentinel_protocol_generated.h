@@ -1,4 +1,4 @@
-// Generated from protocol/schema.json; regenerate: python -B tools/generate_protocol.py; schema-sha256: eebb719b8fbf515327882c76597b79b2eece3eb9feec94161bfe2edf2bf0b92c; generator-format: 1. DO NOT EDIT.
+// Generated from protocol/schema.json; regenerate: python -B tools/generate_protocol.py; schema-sha256: dfa6bdb7bd208a544ae58e224c5d6a115118ee47810ea47f0fc01e03f8f231d1; generator-format: 1. DO NOT EDIT.
 #pragma once
 #include "sentinel_inspection.h"
 #include <array>
@@ -11,9 +11,10 @@ using Bytes = std::vector<uint8_t>;
 inline constexpr size_t max_frame = 16384;
 inline constexpr uint32_t wire_magic = 1346978643;
 inline constexpr size_t header_size_2 = 32;
-enum class Operation : uint16_t { read = 1, submit = 2, query = 3, cancel = 4, ack = 5, hello = 6 };
+inline constexpr uint32_t partial_frame_deadline_ms = 1000;
+enum class Operation : uint16_t { prepare = 0, read = 1, submit = 2, query = 3, cancel = 4, ack = 5, hello = 6 };
 enum class WireError : uint16_t { ok = 0, incompatible_protocol = 1, capability_unavailable = 2, unsupported_operation = 3, malformed = 4 };
-enum class CommandId : uint16_t { inspect = 1, engine = 2, context = 3, native = 4, diagnostic = 5, diagnostic_detail = 8, save = 11, save_admission = 12, save_write = 13, save_backup = 14, save_installation = 17, weapon_points = 18, campaign_row = 22, campaign_commit = 23, campaign = 24, inventory = 25, arsenal = 29, runes = 33, special = 37, deathlink = 41, automap = 45, command = 46, combat = 50, combat_presentation = 51, support_dump = 52, currencies = 53, progression = 54, mission_access = 55 };
+enum class CommandId : uint16_t { inspect = 1, engine = 2, context = 3, native = 4, diagnostic = 5, diagnostic_detail = 8, save = 11, save_admission = 12, save_write = 13, save_backup = 14, save_installation = 17, weapon_points = 18, campaign_row = 22, campaign_commit = 23, campaign = 24, inventory = 25, arsenal = 29, runes = 33, special = 37, deathlink = 41, automap = 45, command = 46, combat = 50, combat_presentation = 51, support_dump = 52, currencies = 53, progression = 54, mission_access = 55, read_unlockables = 56 };
 inline constexpr std::array<int64_t, 2> limit_execution_deadline_ms = {1, 5000};
 inline constexpr std::array<int64_t, 2> limit_command_id_bytes = {1, 128};
 inline constexpr uint64_t limit_namespace_bytes = 64ULL;
@@ -892,6 +893,27 @@ struct sc_progression_result {
     uint32_t meat_hook{};
     std::array<uint8_t, 13> mastery_proof{};
 };
+struct unlockables_observe_payload {
+};
+struct sc_unlockable_record {
+    std::array<uint8_t, 80> unlockable{};
+    uint8_t validity{};
+    uint32_t numUnlockableRules{};
+    std::array<uint8_t, 80> rule_0_statname{};
+    int32_t rule_0_statCount{};
+    int32_t rule_0_statDuration{};
+    uint8_t rule_0_satisfied{};
+    uint8_t unlockableIsUnlocked{};
+};
+struct sc_unlockables_result {
+    sc_diagnostic_result execution{};
+    sc_evidence_scope before_scope{};
+    sc_evidence_scope after_scope{};
+    uint64_t checkpoint_revision{};
+    uint64_t death_sequence{};
+    uint8_t death_sequence_valid{};
+    std::array<sc_unlockable_record, 32> records{};
+};
 struct mission_access_observe_payload {
     uint32_t stage_id{};
 };
@@ -973,6 +995,7 @@ using support_dump_payload = std::variant<support_dump_support_dump_payload>;
 using currencies_payload = std::variant<currencies_observe_payload, currencies_grant_payload>;
 using progression_payload = std::variant<progression_observe_payload>;
 using mission_access_payload = std::variant<mission_access_observe_payload>;
+using read_unlockables_payload = std::variant<unlockables_observe_payload>;
 using campaign_row_payload_revision1 = std::variant<campaign_row_base_payload>;
 using campaign_row_payload_revision2 = std::variant<campaign_row_presentation_payload>;
 using campaign_row_payload_revision3 = std::variant<campaign_row_campaign_row_payload>;
@@ -1206,6 +1229,12 @@ bool encode(const progression_observe_payload&, Bytes&);
 bool decode(const Bytes&, progression_observe_payload&);
 bool encode(const sc_progression_result&, Bytes&);
 bool decode(const Bytes&, sc_progression_result&);
+bool encode(const unlockables_observe_payload&, Bytes&);
+bool decode(const Bytes&, unlockables_observe_payload&);
+bool encode(const sc_unlockable_record&, Bytes&);
+bool decode(const Bytes&, sc_unlockable_record&);
+bool encode(const sc_unlockables_result&, Bytes&);
+bool decode(const Bytes&, sc_unlockables_result&);
 bool encode(const mission_access_observe_payload&, Bytes&);
 bool decode(const Bytes&, mission_access_observe_payload&);
 bool encode(const sc_mission_access_result&, Bytes&);
@@ -1276,6 +1305,8 @@ bool encode(const progression_payload&, Bytes&);
 bool decode(const Bytes&, progression_payload&);
 bool encode(const mission_access_payload&, Bytes&);
 bool decode(const Bytes&, mission_access_payload&);
+bool encode(const read_unlockables_payload&, Bytes&);
+bool decode(const Bytes&, read_unlockables_payload&);
 bool encode(const campaign_row_payload_revision1&, Bytes&);
 bool decode(const Bytes&, campaign_row_payload_revision1&);
 bool encode(const campaign_row_payload_revision2&, Bytes&);
@@ -1424,6 +1455,10 @@ template<class C, class T> void native_field_currency_request(C& c, T& v) {
     c.text(v.namespace_id);
 }
 template<class C, class T> void native_field_progression_request(C& c, T& v) {
+    c.scalar(v.kind, 4);
+    c.text(v.namespace_id);
+}
+template<class C, class T> void native_field_unlockables_request(C& c, T& v) {
     c.scalar(v.kind, 4);
     c.text(v.namespace_id);
 }
@@ -2734,6 +2769,52 @@ inline ::sc_progression_result from_wire(const sc_progression_result& v) {
     for (size_t i = 0; i < 13; ++i) out.mastery_proof[i] = v.mastery_proof[i];
     return out;
 }
+inline sc_unlockable_record to_wire(const ::sc_unlockable_record& v) {
+    sc_unlockable_record out{};
+    for (size_t i = 0; i < 80; ++i) out.unlockable[i] = v.unlockable[i];
+    out.validity = v.validity;
+    out.numUnlockableRules = v.numUnlockableRules;
+    for (size_t i = 0; i < 80; ++i) out.rule_0_statname[i] = v.rule_0_statname[i];
+    out.rule_0_statCount = v.rule_0_statCount;
+    out.rule_0_statDuration = v.rule_0_statDuration;
+    out.rule_0_satisfied = v.rule_0_satisfied;
+    out.unlockableIsUnlocked = v.unlockableIsUnlocked;
+    return out;
+}
+inline ::sc_unlockable_record from_wire(const sc_unlockable_record& v) {
+    ::sc_unlockable_record out{};
+    for (size_t i = 0; i < 80; ++i) out.unlockable[i] = v.unlockable[i];
+    out.validity = v.validity;
+    out.numUnlockableRules = v.numUnlockableRules;
+    for (size_t i = 0; i < 80; ++i) out.rule_0_statname[i] = v.rule_0_statname[i];
+    out.rule_0_statCount = v.rule_0_statCount;
+    out.rule_0_statDuration = v.rule_0_statDuration;
+    out.rule_0_satisfied = v.rule_0_satisfied;
+    out.unlockableIsUnlocked = v.unlockableIsUnlocked;
+    return out;
+}
+inline sc_unlockables_result to_wire(const ::sc_unlockables_result& v) {
+    sc_unlockables_result out{};
+    out.execution = to_wire(v.execution);
+    out.before_scope = to_wire(v.before_scope);
+    out.after_scope = to_wire(v.after_scope);
+    out.checkpoint_revision = v.checkpoint_revision;
+    out.death_sequence = v.death_sequence;
+    out.death_sequence_valid = v.death_sequence_valid;
+    for (size_t i = 0; i < 32; ++i) out.records[i] = to_wire(v.records[i]);
+    return out;
+}
+inline ::sc_unlockables_result from_wire(const sc_unlockables_result& v) {
+    ::sc_unlockables_result out{};
+    out.execution = from_wire(v.execution);
+    out.before_scope = from_wire(v.before_scope);
+    out.after_scope = from_wire(v.after_scope);
+    out.checkpoint_revision = v.checkpoint_revision;
+    out.death_sequence = v.death_sequence;
+    out.death_sequence_valid = v.death_sequence_valid;
+    for (size_t i = 0; i < 32; ++i) out.records[i] = from_wire(v.records[i]);
+    return out;
+}
 inline sc_mission_access_result to_wire(const ::sc_mission_access_result& v) {
     sc_mission_access_result out{};
     out.execution = to_wire(v.execution);
@@ -2764,8 +2845,8 @@ inline ::sc_mission_access_result from_wire(const sc_mission_access_result& v) {
 }
 struct NativeRead { uint64_t cursor = 0; };
 struct NativeCampaign { ::sc_campaign_request request{}; ::sc_campaign_summary summary{}; ::sc_campaign_rewards rewards{}; };
-using NativeRequest = std::variant<std::monostate, NativeRead, ::sc_diagnostic_request, ::sc_save_backup_request, ::sc_weapon_points_request, NativeCampaign, ::sc_inventory_request, ::sc_arsenal_request, ::sc_runes_request, ::sc_special_request, ::sc_deathlink_request, ::sc_automap_request, ::sc_command_request, ::sc_combat_query, ::sc_combat_presentation_request, ::sc_currency_request, ::sc_progression_request, ::sc_mission_access_request>;
-using NativeResult = std::variant<std::monostate, ::sc_status, ::sc_engine_snapshot, ::sc_context_snapshot, ::sc_native_snapshot, ::sc_diagnostic_result, ::sc_save_snapshot, ::sc_save_admission_snapshot, ::sc_save_write_snapshot, ::sc_save_backup_snapshot, ::sc_save_installation_snapshot, ::sc_weapon_points_result, ::sc_campaign_result, ::sc_inventory_result, ::sc_arsenal_result, ::sc_runes_result, ::sc_special_result, ::sc_deathlink_result, ::sc_automap_result, ::sc_command_result, ::sc_combat_snapshot, ::sc_combat_presentation_result, ::sc_currency_result, ::sc_progression_result, ::sc_mission_access_result>;
+using NativeRequest = std::variant<std::monostate, NativeRead, ::sc_diagnostic_request, ::sc_save_backup_request, ::sc_weapon_points_request, NativeCampaign, ::sc_inventory_request, ::sc_arsenal_request, ::sc_runes_request, ::sc_special_request, ::sc_deathlink_request, ::sc_automap_request, ::sc_command_request, ::sc_combat_query, ::sc_combat_presentation_request, ::sc_currency_request, ::sc_progression_request, ::sc_mission_access_request, ::sc_unlockables_request>;
+using NativeResult = std::variant<std::monostate, ::sc_status, ::sc_engine_snapshot, ::sc_context_snapshot, ::sc_native_snapshot, ::sc_diagnostic_result, ::sc_save_snapshot, ::sc_save_admission_snapshot, ::sc_save_write_snapshot, ::sc_save_backup_snapshot, ::sc_save_installation_snapshot, ::sc_weapon_points_result, ::sc_campaign_result, ::sc_inventory_result, ::sc_arsenal_result, ::sc_runes_result, ::sc_special_result, ::sc_deathlink_result, ::sc_automap_result, ::sc_command_result, ::sc_combat_snapshot, ::sc_combat_presentation_result, ::sc_currency_result, ::sc_progression_result, ::sc_mission_access_result, ::sc_unlockables_result>;
 template<class T> struct NativeBinding;
 template<> struct NativeBinding<NativeRead> { using Result = ::sc_status; static constexpr CommandId id = CommandId::inspect; };
 template<> struct NativeBinding<::sc_diagnostic_request> { using Result = ::sc_diagnostic_result; static constexpr CommandId id = CommandId::diagnostic; };
@@ -2908,8 +2989,13 @@ template<class C> void native_transfer(C& c, const ::sc_mission_access_request& 
     c.scalar(v.stage_id, 4);
 }
 inline const char* native_namespace(const ::sc_mission_access_request& v) { return v.namespace_id; }
-using Payload = std::variant<inspect_payload, engine_payload, context_payload, native_payload, diagnostic_payload, diagnostic_detail_payload, save_payload, save_admission_payload, save_write_payload, save_backup_payload, save_installation_payload, weapon_points_payload, campaign_row_payload_revision1, campaign_row_payload_revision2, campaign_row_payload_revision3, campaign_row_payload_revision4, campaign_row_payload, campaign_commit_payload_revision1, campaign_commit_payload_revision4, campaign_commit_payload, campaign_payload, inventory_payload, arsenal_payload, runes_payload, special_payload, deathlink_payload, automap_payload_revision1, automap_payload, command_payload, combat_payload, combat_presentation_payload, support_dump_payload, currencies_payload, progression_payload, mission_access_payload>;
-using Result = std::variant<sc_status, sc_engine_snapshot, sc_context_snapshot, sc_native_snapshot, sc_diagnostic_result, diagnostic_detail_result, sc_save_snapshot, save_admission_result, sc_save_write_snapshot, sc_save_backup_snapshot, sc_save_installation_snapshot, sc_weapon_points_result, sc_campaign_result, sc_inventory_result, sc_arsenal_result, sc_runes_result, sc_special_result, sc_deathlink_result, sc_automap_result, sc_command_result, sc_combat_snapshot, sc_combat_presentation_result, sc_currency_result, sc_progression_result, sc_mission_access_result>;
+template<> struct NativeBinding<::sc_unlockables_request> { using Result = ::sc_unlockables_result; static constexpr CommandId id = CommandId::read_unlockables; };
+template<class C> void native_transfer(C& c, const ::sc_unlockables_request& v) {
+    c.scalar(v.kind, 4);
+}
+inline const char* native_namespace(const ::sc_unlockables_request& v) { return v.namespace_id; }
+using Payload = std::variant<inspect_payload, engine_payload, context_payload, native_payload, diagnostic_payload, diagnostic_detail_payload, save_payload, save_admission_payload, save_write_payload, save_backup_payload, save_installation_payload, weapon_points_payload, campaign_row_payload_revision1, campaign_row_payload_revision2, campaign_row_payload_revision3, campaign_row_payload_revision4, campaign_row_payload, campaign_commit_payload_revision1, campaign_commit_payload_revision4, campaign_commit_payload, campaign_payload, inventory_payload, arsenal_payload, runes_payload, special_payload, deathlink_payload, automap_payload_revision1, automap_payload, command_payload, combat_payload, combat_presentation_payload, support_dump_payload, currencies_payload, progression_payload, mission_access_payload, read_unlockables_payload>;
+using Result = std::variant<sc_status, sc_engine_snapshot, sc_context_snapshot, sc_native_snapshot, sc_diagnostic_result, diagnostic_detail_result, sc_save_snapshot, save_admission_result, sc_save_write_snapshot, sc_save_backup_snapshot, sc_save_installation_snapshot, sc_weapon_points_result, sc_campaign_result, sc_inventory_result, sc_arsenal_result, sc_runes_result, sc_special_result, sc_deathlink_result, sc_automap_result, sc_command_result, sc_combat_snapshot, sc_combat_presentation_result, sc_currency_result, sc_progression_result, sc_mission_access_result, sc_unlockables_result>;
 enum class Admission { P, G, S, D };
 enum class Scope { process, gameplay, save, gameplay_diagnostic };
 enum class NamespaceRule { process_zero, admitted_save, none };
@@ -2958,5 +3044,6 @@ template<class Factory> auto registry_handlers(Factory factory) { return std::ar
     factory.template entry<CommandId::currencies>(),
     factory.template entry<CommandId::progression>(),
     factory.template entry<CommandId::mission_access>(),
+    factory.template entry<CommandId::read_unlockables>(),
 }; }
 }

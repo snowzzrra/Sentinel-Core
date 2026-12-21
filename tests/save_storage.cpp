@@ -627,6 +627,7 @@ void metadata_arguments(int argc, wchar_t** argv) {
     if (argc != 2) return;
     if (std::wstring_view(argv[1])==L"--protocol-faults") { { Fixture fixture; protocol_faults(fixture); } std::exit(0); }
     if (std::wstring_view(argv[1]) == L"--archive-faults") { { Fixture fixture; interrupted_archives(fixture); } std::exit(0); }
+    if (std::wstring_view(argv[1]) == L"--steam-remote") { { Fixture fixture; steam_remote_inventory(fixture); } std::exit(0); }
     if (std::wstring_view(argv[1]) == L"--checkpoint-plan") { { Fixture fixture; checkpoint_readers(fixture); } std::exit(0); }
     if (std::wstring_view(argv[1]) == L"--metadata") { { Fixture fixture; interrupted_metadata(fixture); } std::exit(0); }
     if (std::wstring_view(argv[1]) != L"--previous-checkpoint") return;

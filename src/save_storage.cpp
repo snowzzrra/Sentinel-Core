@@ -108,8 +108,8 @@ bool descriptor_handle(HANDLE handle, const BY_HANDLE_FILE_INFORMATION& info, bo
     if (leaf) return !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && info.nNumberOfLinks == 1;
     return (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
-Result read_descriptor_bytes(HANDLE handle, const BY_HANDLE_FILE_INFORMATION& info, std::string& text) {
-    if (info.nFileSizeHigh || info.nFileSizeLow > 2048) return {Outcome::limit_exceeded, ERROR_FILE_TOO_LARGE};
+Result read_descriptor_bytes(HANDLE handle, const BY_HANDLE_FILE_INFORMATION& info, std::string& text, uint32_t limit) {
+    if (info.nFileSizeHigh || info.nFileSizeLow > limit) return {Outcome::limit_exceeded, ERROR_FILE_TOO_LARGE};
     if (!info.nFileSizeLow) return {Outcome::invalid_descriptor, ERROR_INVALID_DATA};
     text.resize(info.nFileSizeLow);
     DWORD count = 0;
@@ -118,29 +118,63 @@ Result read_descriptor_bytes(HANDLE handle, const BY_HANDLE_FILE_INFORMATION& in
     return {Outcome::ok, ERROR_SUCCESS};
 }
 
-} // namespace detail
-Result read_control_text(const wchar_t* filename, std::string& text) {
+Result pin_path_component(const std::wstring& current, bool leaf, bool root, DWORD sharing, ReadHandles& handles,
+                          BY_HANDLE_FILE_INFORMATION& info) {
+    // wine maps drive roots through reparse points
+    HANDLE handle = CreateFileW(current.c_str(), leaf ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+        leaf ? sharing : sharing & ~DWORD{FILE_SHARE_DELETE}, nullptr, OPEN_EXISTING,
+        (root ? 0 : FILE_FLAG_OPEN_REPARSE_POINT) | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return {Outcome::io_error, GetLastError()};
+    handles.values.push_back(handle);
+    if (!GetFileInformationByHandle(handle, &info)) return {Outcome::io_error, GetLastError()};
+    if (!descriptor_handle(handle, info, leaf)) return {Outcome::unsafe_path, ERROR_ACCESS_DENIED};
+    return {};
+}
+
+Result pin_read_path(const wchar_t* filename, bool directory, DWORD sharing, ReadHandles& handles,
+                     BY_HANDLE_FILE_INFORMATION& info) {
     std::wstring absolute;
     auto result = descriptor_path(filename, absolute);
     if (!result.ok()) return result;
-    // pin every parent against replacement, then the file against concurrent writes
-    ReadHandles handles;
     size_t end = 3;
     for (;;) {
-        const bool leaf = end == absolute.size();
-        const std::wstring current = absolute.substr(0, end);
-        // wine maps drive roots through reparse points
-        HANDLE handle = CreateFileW(current.c_str(), leaf ? GENERIC_READ : FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-            (end == 3 ? 0 : FILE_FLAG_OPEN_REPARSE_POINT) | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) return {Outcome::io_error, GetLastError()};
-        handles.values.push_back(handle);
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (!GetFileInformationByHandle(handle, &info)) return {Outcome::io_error, GetLastError()};
-        if (!descriptor_handle(handle, info, leaf)) return {Outcome::unsafe_path, ERROR_ACCESS_DENIED};
-        if (leaf) return read_descriptor_bytes(handle, info, text);
+        const bool leaf = !directory && end == absolute.size();
+        result = pin_path_component(absolute.substr(0, end), leaf, end == 3, sharing, handles, info);
+        if (!result.ok() || end == absolute.size()) return result;
         end = absolute.find(L'\\', end + (end == 3 ? 0 : 1));
         if (end == std::wstring::npos) end = absolute.size();
     }
+}
+}
+
+Result read_control_text(const wchar_t* filename, std::string& text) {
+    return read_local_text(filename, text, 2048, nullptr);
+}
+
+Result read_local_text(const wchar_t* filename, std::string& text, uint32_t limit, bool (*verify)(void*)) {
+    ReadHandles handles;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const auto result = pin_read_path(filename, false, FILE_SHARE_READ, handles, info);
+    if (!result.ok()) return result;
+    if (verify && !verify(handles.values.back())) return {Outcome::unsafe_path, ERROR_ACCESS_DENIED};
+    return read_descriptor_bytes(handles.values.back(), info, text, limit);
+}
+
+Result read_steam_cache(const std::wstring& app, std::string& bytes) {
+    ReadHandles handles;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const auto result = pin_read_path((app + L"\\remotecache.vdf").c_str(), false,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, handles, info);
+    if (!result.ok()) return result;
+    if (info.nFileSizeHigh || info.nFileSizeLow > 32u * 1024 * 1024) return {Outcome::limit_exceeded};
+    bytes.resize(info.nFileSizeLow);
+    DWORD count = 0;
+    const auto file = handles.values.back();
+    if (!ReadFile(file, bytes.data(), info.nFileSizeLow, &count, nullptr)) return {Outcome::io_error, GetLastError()};
+    LARGE_INTEGER length{};
+    if (!GetFileSizeEx(file, &length)) return {Outcome::io_error, GetLastError()};
+    if (count != info.nFileSizeLow || length.QuadPart != count) return {Outcome::io_error, ERROR_RETRY};
+    return {};
 }
 
 namespace {
@@ -343,6 +377,63 @@ bool valid_root(std::wstring_view path) {
     }
     return true;
 }
+struct SteamScan {
+    uint64_t deadline;
+    std::vector<SteamFile>& files;
+    std::string& failed;
+    size_t entries = 0;
+
+    Result measure(const std::wstring& path) {
+        Handle file(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!file) return io_error();
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(file.value, &info)) return io_error();
+        if (!descriptor_handle(file.value, info, true)) return {Outcome::unsafe_path};
+        if (info.nFileSizeHigh) return {Outcome::limit_exceeded};
+        files.push_back({failed, info.nFileSizeLow});
+        return {};
+    }
+
+    Result visit(const std::wstring& path, const std::string& prefix, const WIN32_FIND_DATAW& data, unsigned depth) {
+        const std::wstring_view name(data.cFileName);
+        if (name == L"." || name == L"..") return {};
+        if (++entries > 100000 || depth > 8) return {Outcome::limit_exceeded};
+        if (GetTickCount64() > deadline) return io_error(ERROR_TIMEOUT);
+        failed = prefix;
+        for (wchar_t c : name) {
+            if (c > 127) return {Outcome::unsafe_path};
+            failed += static_cast<char>(c);
+        }
+        if (!component(name) || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return {Outcome::unsafe_path};
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            const auto child = failed + "/";
+            return list(path + L"\\" + data.cFileName, child, depth + 1);
+        }
+        return measure(path + L"\\" + data.cFileName);
+    }
+
+    Result list(const std::wstring& path, const std::string& prefix, unsigned depth) {
+        ReadHandles handles;
+        BY_HANDLE_FILE_INFORMATION info{};
+        auto result = pin_read_path(path.c_str(), true, FILE_SHARE_READ | FILE_SHARE_WRITE, handles, info);
+        if (!result.ok()) return result;
+        WIN32_FIND_DATAW data{};
+        const auto find = FindFirstFileW((path + L"\\*").c_str(), &data);
+        if (find == INVALID_HANDLE_VALUE) return io_error();
+        do {
+            result = visit(path, prefix, data, depth);
+        } while (result.ok() && FindNextFileW(find, &data));
+        const auto error = GetLastError();
+        FindClose(find);
+        if (result.ok() && error != ERROR_NO_MORE_FILES) return io_error(error);
+        return result;
+    }
+};
+}
+Result list_steam_files(const std::wstring& directory, uint64_t deadline, std::vector<SteamFile>& files, std::string& failed) {
+    SteamScan scan{deadline, files, failed};
+    return scan.list(directory, "", 0);
 }
 namespace {
 bool restart_option(std::string_view& text,CampaignOptions& options) {
@@ -400,6 +491,23 @@ Result parse_descriptor(std::string_view text, Descriptor& descriptor) {
     if (!valid_root(parsed.root)) return {Outcome::invalid_root};
     descriptor = std::move(parsed);
     return {};
+}
+Result consume_run(const std::wstring& directory, const std::string& run, const std::string& hash,
+                   const std::array<uint8_t, 16>& instance) {
+    if (run.size() != 32 || !lower_hex(run)) return {Outcome::invalid_descriptor};
+    ReadHandles handles;
+    BY_HANDLE_FILE_INFORMATION info{};
+    auto result = pin_read_path(directory.c_str(), true, FILE_SHARE_READ | FILE_SHARE_WRITE, handles, info);
+    if (!result.ok()) return result;
+    const auto file = directory + L"\\run-" + std::wstring(run.begin(), run.end()) + L".used";
+    Handle receipt(CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!receipt) return io_error();
+    // a partial receipt also spends the run
+    const auto text = hash + "\n" + hex({reinterpret_cast<const char*>(instance.data()), instance.size()}) + "\n";
+    result = write_bytes(receipt.value, text.data(), static_cast<DWORD>(text.size()));
+    if (!result.ok() || FlushFileBuffers(receipt.value)) return result;
+    return io_error();
 }
 Result digest(std::string_view input, std::string& output) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;

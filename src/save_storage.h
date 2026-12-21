@@ -126,6 +126,12 @@ Result parse_descriptor(std::string_view text, Descriptor& descriptor);
 // shares the probe's limited, pinned, local-file reader with prelaunch admission
 Result read_descriptor_file(const wchar_t* filename, Descriptor& descriptor);
 Result read_control_text(const wchar_t* filename, std::string& text);
+Result read_local_text(const wchar_t* filename, std::string& text, uint32_t limit, bool (*verify)(void*));
+Result consume_run(const std::wstring& directory, const std::string& run, const std::string& hash,
+                   const std::array<uint8_t, 16>& instance);
+struct SteamFile { std::string name; int64_t size; };
+Result read_steam_cache(const std::wstring& app, std::string& bytes);
+Result list_steam_files(const std::wstring& directory, uint64_t deadline, std::vector<SteamFile>& files, std::string& failed);
 Result namespace_id(const Identity& identity, std::string& id);
 
 class Namespace final {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <windows.h>
 
@@ -47,9 +48,10 @@ struct BEvent {
     uint64_t sequence=0,at_ms=0,operation=0; uintptr_t source=0;
     uint32_t thread=0; BStage stage=BStage::session; BStatus status=BStatus::entered;
     const char* predicate="not_observed"; std::array<BFact,16> facts{};
+    std::string remote_file;
     bool matches(const BEvent& event) const {
         if (!sequence || status!=event.status || predicate!=event.predicate ||
-            operation!=event.operation || source!=event.source) return false;
+            operation!=event.operation || source!=event.source || remote_file!=event.remote_file) return false;
         for (size_t i=0;i<facts.size();++i)
             if (facts[i].key!=event.facts[i].key || facts[i].value!=event.facts[i].value) return false;
         return true;
@@ -66,14 +68,17 @@ struct BSnapshot {
 class BTrace final {
 public:
     void record(BStage stage,BStatus status,const char* predicate,uint64_t operation=0,
-            std::initializer_list<BFact> facts={},uintptr_t source=0,std::string_view confirmed_map={}) {
-        record_fields(stage,status,predicate,operation,facts.begin(),facts.size(),source,confirmed_map);
+            std::initializer_list<BFact> facts={},uintptr_t source=0,std::string_view confirmed_map={},
+            std::string_view remote_file={}) {
+        record_fields(stage,status,predicate,operation,facts.begin(),facts.size(),source,confirmed_map,remote_file);
     }
     void record_fields(BStage stage,BStatus status,const char* predicate,uint64_t operation,
-            const BFact* facts,size_t fact_count,uintptr_t source=0,std::string_view confirmed_map={}) {
+            const BFact* facts,size_t fact_count,uintptr_t source=0,std::string_view confirmed_map={},
+            std::string_view remote_file={}) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto& previous=value_.stages[static_cast<size_t>(stage)];
         BEvent next{}; next.stage=stage; next.status=status; next.predicate=predicate;
+        next.remote_file=remote_file;
         next.operation=operation; next.source=source; size_t count=0;
         if (stage==BStage::dispatched_persist) next.operation=++value_.dispatch_count;
         while(count<fact_count && count<next.facts.size()) { next.facts[count]=facts[count]; ++count; }

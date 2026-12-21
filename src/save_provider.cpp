@@ -55,18 +55,6 @@ bool name_at(engine::Memory& memory, const char* name, std::string& out) {
     }
     return false;
 }
-bool remote_name_at(const char* name, std::string& out) {
-    // Proton can return Unix buffers that VirtualQuery reports as uncommitted.
-    std::array<char, 260> text{};
-    for (size_t i = 0; name && i < text.size(); ++i) {
-        uintptr_t address = 0; SIZE_T copied = 0;
-        if (!engine::add(reinterpret_cast<uintptr_t>(name), i, 1, address) ||
-            !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), &text[i], 1, &copied) || copied != 1)
-            return false;
-        if (!text[i]) { out.assign(text.data(), i); return i != 0; }
-    }
-    return false;
-}
 bool slot_name(std::string_view value, std::string& canonical) {
     if (value.size() < 9 || !steam_name_equal(value.substr(0, 8), "AUTOSAVE")) return false;
     const auto number = value.substr(8);
@@ -130,25 +118,25 @@ static bool observe_remote_marker(Session& owner, const std::string& key, int32_
     return true;
 }
 static bool scan_owned_remote(Session& owner, uintptr_t remote, const RemoteMethods& methods, NativeCatalogSource& catalog, RemoteScan& scan) {
-    const auto& [read, write, exists, size, count, name] = methods;
+    RecoveryTransport transport{remote, nullptr, methods.write, methods.read, methods.exists, methods.size,
+                                methods.count, methods.name, steam_app_directory(remote)};
     auto& [prefix, marker, marker_prefix, length, deadline, found, root_files] = scan;
     found = false; root_files = 0;
     for (auto& campaign : catalog) campaign.slots.clear();
     std::array<std::vector<std::string>, 3> payload_slots;
-    const auto files = count(remote);
-    if (files < 0 || files > 100000)
-        return provider_refused(owner, "remote_file_count_invalid", {{"file_count",static_cast<uint64_t>(files)}});
-    for (int32_t i = 0; i < files; ++i) {
-        if (GetTickCount64() > deadline)
-            return provider_refused(owner, "remote_scan_deadline", {{"file_count",static_cast<uint64_t>(files)},{"file_index",static_cast<uint64_t>(i)}});
-        int32_t reported_size = 0; std::string key;
-        if (!remote_name_at(name(remote, i, &reported_size), key))
-            return provider_refused(owner, "remote_filename_unreadable", {{"file_index",static_cast<uint64_t>(i)}});
-        if (!steam_name_equal(std::string_view(key).substr(0, prefix.size()), prefix)) continue;
+    std::vector<RemoteEntry> files;
+    RemoteFailure failure;
+    if (!read_remote_inventory(transport, prefix, deadline, true, files, failure)) {
+        owner.btrace.record(BStage::provider, BStatus::refused, failure.predicate, 0,
+            {{"file_count",failure.count},{"file_index",failure.index},{"win32_error",failure.win32_error},{"expected_size",failure.expected},{"actual_size",failure.actual}},0,{},failure.file);
+        return false;
+    }
+    for (const auto& file : files) {
+        const auto& key = file.name;
         ++root_files;
         const auto relative = std::string_view(key).substr(prefix.size());
         if (!index_remote_payload(owner, relative, catalog, payload_slots)) return false;
-        if (!observe_remote_marker(owner, key, reported_size, scan)) return false;
+        if (!observe_remote_marker(owner, key, file.size, scan)) return false;
     }
     // Interrupted native writes/deletes can leave payloads without metadata.
     // Such a slot is not an empty namespace eligible for fresh creation.
@@ -376,8 +364,9 @@ static bool campaign_transport(Session& owner, engine::Memory& memory, const std
     uintptr_t table = 0;
     if (!owner.native_provider(transport.remote) || !owner.collecting(transport.remote,owner.native_root()) ||
         directory!=owner.native_root()+"/GAME-AUTOSAVE0" || !at(memory,transport.remote,0,table) ||
-        !at(memory,table,8,transport.read) || !at(memory,table,0x78,transport.size) ||
+        !at(memory,table,8,transport.read) || !at(memory,table,0x68,transport.exists) || !at(memory,table,0x78,transport.size) ||
         !at(memory,table,0x90,transport.count) || !at(memory,table,0x98,transport.name)) return false;
+    transport.app_directory = steam_app_directory(transport.remote);
     return true;
 }
 bool snapshot_campaign_manifest(Session& owner,engine::Memory& memory,const std::string& directory,std::vector<SdkFileWrite>& files) {
@@ -419,6 +408,7 @@ bool recover_provider(Session& owner, engine::Memory& memory, uintptr_t context,
             return false;
         }
         recovery.remote = remote;
+        recovery.app_directory = steam_app_directory(remote);
         if (!owner.recover_startup(recovery)) return false;
     }
     return true;

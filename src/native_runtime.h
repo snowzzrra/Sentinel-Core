@@ -6,6 +6,7 @@
 
 namespace sentinel::native {
 Diagnostics::Reply submit(const generated::submission&, const generated::NativeRequest&);
+void cancel_remote();
 Diagnostics::Reply query(const generated::command_reference&, bool cancel = false);
 Diagnostics::Reply ack(const generated::command_reference&, const std::array<uint8_t, 16>& token);
 Diagnostics::Reply read(const generated::submission&, const generated::NativeRequest&);

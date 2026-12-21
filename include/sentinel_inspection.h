@@ -193,7 +193,7 @@ public:
     uint32_t win32_error() const { return error_; }
 private:
     ProbeResult accept_hello(const std::vector<uint8_t>&, uint16_t, uint64_t, uint32_t, const std::array<uint8_t, 16>*);
-    void* pipe_ = nullptr;
+    uintptr_t socket_ = UINTPTR_MAX;
     void* process_ = nullptr;
     sc_native_scope identity_{};
     uint64_t correlation_ = 0;

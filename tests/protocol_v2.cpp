@@ -1,7 +1,10 @@
 #include "protocol_v2.h"
 #include "inspection_server.h"
 #include "native_runtime.h"
-#include "pipe_io.h"
+#include "unlockables.h"
+#include "ap_controls_native.h"
+#include "tcp_bridge.h"
+#include "win_io.h"
 #include "fault_injection.h"
 #include "campaign_menu.h"
 #include "features/expanded/expanded_internal.h"
@@ -283,8 +286,41 @@ Reply terminal(V2Connection& connection, const generated::command_reference& ref
     }
 }
 void reconnect(V2Connection& connection) {
+    connection.close();
+    test_tcp::local().attach(GetCurrentProcess());
     const auto instance = current_snapshot().instance;
     CHECK(connection.connect(GetCurrentProcessId(), 2000, &instance) == ProbeResult::ok);
+}
+void prepare_only(V2Connection& connection, const generated::submission& input, const generated::command_reference& reference) {
+    const auto body = submit_body(input);
+    generated::wire_header_2 header{generated::wire_magic, 2, 0, static_cast<uint32_t>(body.size()), 0, 1, 0, 0};
+    Bytes response;
+    CHECK(!process_v2(PeerAuth::none, header, body, response) && response.empty());
+    testing::drop_reply(0);
+    CHECK(connection.exchange(0, body, 2000).transport != ProbeResult::ok);
+    reconnect(connection);
+    const auto prepared = connection.exchange(0, body, 2000);
+    CHECK(prepared.transport == ProbeResult::ok && prepared.wire == WireResult::ok);
+    CHECK(prepared.body == encode(reference));
+    CHECK(request(connection, 3, prepared.body).error == v2::CommandError::not_found);
+    auto changed = input; ++changed.deadline_ms;
+    const auto other = connection.exchange(0, submit_body(changed), 2000);
+    CHECK(other.transport == ProbeResult::ok && other.wire == WireResult::ok && other.body != prepared.body);
+    CHECK(request(connection, 3, other.body).error == v2::CommandError::not_found);
+}
+void lost_admission(V2Connection& connection, std::atomic<uint64_t>& executions) {
+    const auto before = executions.load();
+    const auto input = submission(connection, "disconnected");
+    const auto body = submit_body(input);
+    const auto prepared = connection.exchange(0, body, 2000);
+    CHECK(prepared.transport == ProbeResult::ok && prepared.wire == WireResult::ok);
+    testing::drop_reply(2);
+    CHECK(connection.exchange(2, body, 2000).transport != ProbeResult::ok);
+    reconnect(connection);
+    const auto cancelled = request(connection, 3, prepared.body);
+    CHECK(cancelled.error == v2::CommandError::none && cancelled.execution.state == SC_DIAGNOSTIC_CANCELLED);
+    CHECK(request(connection, 2, body).execution.state == SC_DIAGNOSTIC_CANCELLED);
+    CHECK(executions.load() == before);
 }
 void dropped(V2Connection& connection, void (*resume)(), void (*park)(), std::atomic<uint64_t>& executions) {
     const auto original = submission(connection, "dropped");
@@ -292,9 +328,10 @@ void dropped(V2Connection& connection, void (*resume)(), void (*park)(), std::at
     const auto payload = encode(generated::diagnostic_payload{generated::diagnostic_diagnostic_payload{}});
     CHECK(v2_reference(original, payload, reference));
     const auto before = executions.load();
-    testing::drop_reply(2);
-    CHECK(connection.exchange(2, submit_body(original), 2000).transport != ProbeResult::ok);
-    reconnect(connection);
+    prepare_only(connection, original, reference);
+    CHECK(executions.load() == before);
+    lost_admission(connection, executions);
+    CHECK(request(connection, 2, submit_body(original)).execution.state == SC_DIAGNOSTIC_QUEUED);
     auto out = request(connection, 3, encode(reference));
     CHECK(out.execution.state == SC_DIAGNOSTIC_QUEUED && out.error == v2::CommandError::none);
     const auto duplicate = request(connection, 2, submit_body(original));
@@ -354,6 +391,9 @@ void admission_refusals(V2Connection& connection, std::atomic<uint64_t>& executi
         CHECK(held[i].execution.state == SC_DIAGNOSTIC_QUEUED);
     }
     input = submission(connection,"queue-full");
+    const auto prepared = connection.exchange(0, submit_body(input), 2000);
+    CHECK(prepared.transport == ProbeResult::ok && prepared.wire == WireResult::ok);
+    CHECK(request(connection, 3, prepared.body).error == v2::CommandError::not_found);
     const auto full = request(connection,2,submit_body(input));
     CHECK(full.error == v2::CommandError::none && full.execution.state == SC_DIAGNOSTIC_REJECTED && full.execution.reason == SC_NATIVE_QUEUE_FULL);
     CHECK(full.envelope.dimensions.progress == 2 && full.envelope.dimensions.execution == 0 && full.envelope.dimensions.effect == 0);
@@ -371,44 +411,30 @@ void admission_refusals(V2Connection& connection, std::atomic<uint64_t>& executi
     CHECK(request(connection,4,encode(replacement.envelope.reference)).execution.state == SC_DIAGNOSTIC_CANCELLED);
     CHECK(executions.load() == before);
 }
-HANDLE raw_pipe() {
-    const auto deadline = GetTickCount64() + 2000; const auto name = pipe_name_v2(GetCurrentProcessId());
-    for (;;) {
-        const auto pipe = CreateFileW(name.c_str(), client_access, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-        if (pipe != INVALID_HANDLE_VALUE) return pipe;
-        CHECK(GetLastError() == ERROR_PIPE_BUSY && remaining(deadline));
-        CHECK(WaitNamedPipeW(name.c_str(), remaining(deadline)));
-    }
-}
-generated::wire_header_2 read_frame(HANDLE pipe, Bytes& body) {
-    Bytes bytes(32); generated::wire_header_2 header;
-    CHECK(transfer_exact(pipe, false, bytes.data(), 32, nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS);
-    CHECK(v2::header(bytes, header, true)); body.resize(header.payload_length);
-    CHECK(transfer_exact(pipe, false, body.data(), header.payload_length, nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS); return header;
-}
 void refused_v1() {
-    Handle pipe(raw_pipe());
+    const auto fd = test_tcp::local().socket();
     const auto bytes = wire_fixtures::read(std::filesystem::path(SC_WIRE_V2_FIXTURE_FILE).parent_path() / "v1_refused.json").at("inspect_request").bytes;
-    CHECK(transfer_exact(pipe.value, true, const_cast<uint8_t*>(bytes.data()), static_cast<DWORD>(bytes.size()), nullptr, GetTickCount64()+1000) == ERROR_SUCCESS);
-    uint8_t byte = 0; DWORD count = 0;
-    const auto error = transfer(pipe.value, false, &byte, 1, count, nullptr, 2000);
-    CHECK(error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED);
+    // two v1 requests fill a v2 header without waiting for the partial frame deadline
+    auto requests = bytes;
+    requests.insert(requests.end(), bytes.begin(), bytes.end());
+    test_tcp::send_bytes(fd, requests);
+    test_tcp::expect_closed(fd);
 }
 void framing() {
-    Handle pipe(raw_pipe()); Bytes frame, body;
+    const auto fd = test_tcp::local().attach(GetCurrentProcess());
+    Bytes frame, body;
     generated::wire_header_2 header{generated::wire_magic, 2, 6, 0, 0, 7, 0, 0};
     CHECK(v2::frame(header, {}, frame));
-    for (auto& byte : frame) CHECK(transfer_exact(pipe.value, true, &byte, 1, nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS);
-    CHECK(read_frame(pipe.value, body).correlation_id == 7);
+    test_tcp::send_bytes(fd, frame, true);
+    CHECK(test_tcp::read_frame(fd, body, true).correlation_id == 7);
     auto combined = frame; header.correlation_id = 8; CHECK(v2::frame(header, {}, frame));
     combined.insert(combined.end(), frame.begin(), frame.end());
-    CHECK(transfer_exact(pipe.value, true, combined.data(), static_cast<DWORD>(combined.size()), nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS);
-    CHECK(read_frame(pipe.value, body).correlation_id == 7); CHECK(read_frame(pipe.value, body).correlation_id == 8);
+    test_tcp::send_bytes(fd, combined);
+    CHECK(test_tcp::read_frame(fd, body, true).correlation_id == 7);
+    CHECK(test_tcp::read_frame(fd, body, true).correlation_id == 8);
     frame[8] = 0xe1; frame[9] = 0x3f;
-    CHECK(transfer_exact(pipe.value, true, frame.data(), 32, nullptr, GetTickCount64() + 2000) == ERROR_SUCCESS);
-    uint8_t byte = 0; DWORD count = 0;
-    const auto error = transfer(pipe.value, false, &byte, 1, count, nullptr, 1500);
-    CHECK(error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED);
+    test_tcp::send_bytes(fd, frame);
+    test_tcp::expect_closed(fd);
 }
 void identity(V2Connection& connection) {
     auto expected = current_snapshot().instance; ++expected[0];
@@ -440,6 +466,183 @@ void observations(V2Connection& connection) {
     body.insert(body.end(), grant.begin(), grant.end());
     const auto rejected = connection.exchange(1, body, 2000);
     CHECK(rejected.transport == ProbeResult::ok && rejected.wire == WireResult::unsupported_operation);
+}
+
+void refill_input() {
+    ap_controls::KeyLatch latch;
+    sc_command_request request{};
+    const auto press = [&](uint64_t now, bool down, bool allowed = true, int key = VK_F9) {
+        return ap_controls::refill_request(latch, key, down, now, allowed, request);
+    };
+    CHECK(!press(1, true));
+    CHECK(!press(2, false));
+    CHECK(!press(122, false));
+    CHECK(press(123, true) && !press(500, true));
+    CHECK(request.kind == SC_COMMAND_CONDUMP && !std::strcmp(request.text, "condump AP_REFILL_REQUEST.txt"));
+    CHECK(!commands::process_scoped(request));
+    CHECK(!press(501, false));
+    CHECK(!press(620, false));
+    CHECK(!press(621, true));
+    CHECK(!press(622, false) && !press(742, false) && !press(743, true, false));
+    CHECK(!press(744, true) && !press(745, false) && !press(865, false));
+    CHECK(!press(866, true, true, 'R') && !press(867, false, true, 'R'));
+    CHECK(!press(987, false, true, 'R') && press(988, true, true, 'R'));
+}
+
+void terminal_deaths(const char* id) {
+    deathlink::use_fixture({}, id);
+    deathlink::reset_session(id);
+    uint64_t base = 0, observed = 0;
+    CHECK(deathlink::death_sequence(id, base));
+    CHECK(deathlink::test_extra_life() == 1);
+    CHECK(deathlink::death_sequence(id, observed) && observed == base);
+    deathlink::test_terminal_death();
+    sc_deathlink_request config{};
+    std::memcpy(config.namespace_id, id, 65);
+    config.kind = SC_DEATHLINK_CONFIGURE;
+    config.enabled = 1;
+    sc_deathlink_result result{};
+    deathlink::execute_native(config, result);
+    deathlink::test_terminal_death(true);
+    config.kind = SC_DEATHLINK_POLL_LOCAL;
+    result = {};
+    deathlink::execute_native(config, result);
+    CHECK(result.local_suppressed == 1 && result.local_candidates == 0);
+    for (int i = 0; i < 17; ++i) deathlink::test_terminal_death();
+    config.kind = SC_DEATHLINK_CONFIGURE;
+    config.enabled = 0;
+    deathlink::execute_native(config, result);
+    CHECK(deathlink::death_sequence(id, observed) && observed == base + 19);
+    CHECK(!deathlink::death_sequence(std::string(64, 'b').c_str(), observed));
+}
+
+struct UnlockableFixture {
+    std::vector<uintptr_t> player = std::vector<uintptr_t>(0x1b000 / 8);
+    uintptr_t address = reinterpret_cast<uintptr_t>(player.data());
+    uintptr_t registry = 17;
+    char sticky[80] = "weapon_mastery/shotgun/sticky_bomb";
+    char challenge[80] = "mission_challenge/e1m3/challenge_2";
+    uintptr_t decls[2][24]{};
+    uintptr_t records[2][5]{};
+    int32_t rules[2][4]{{42, 4, 3, 1}, {43, 5, 2, 0}};
+    uintptr_t* manager = player.data() + (0x17290 + 0x24a8) / 8;
+
+    UnlockableFixture() {
+        manager[2] = address;
+        manager[0x11c0 / 8] = reinterpret_cast<uintptr_t>(records);
+        manager[0x11c8 / 8] = 2ull | (2ull << 32);
+        decls[0][1] = reinterpret_cast<uintptr_t>(sticky);
+        decls[1][1] = reinterpret_cast<uintptr_t>(challenge);
+        decls[1][0x98 / 8] = 2ull << 32;
+        for (size_t i = 0; i < 2; ++i) {
+            records[i][0] = reinterpret_cast<uintptr_t>(decls[i]);
+            records[i][1] = i ? 0x100 : 0x101;
+            records[i][2] = reinterpret_cast<uintptr_t>(rules[i]);
+            records[i][3] = 1ull | (1ull << 32);
+        }
+    }
+    void bind() {
+        unlockables::use_fixture(&registry, [](uintptr_t system, const char* type, int64_t stat, const char*) -> const char* {
+            CHECK(system == 17 && !std::strcmp(type, "gameStat_t"));
+            if (stat == 42) return "STAT_WEAKPOINT_DISABLE_ARACHNOTRON_STICKYBOMB";
+            return stat == 43 ? "STAT_ON_FIRE_MULTI_FLAME" : nullptr;
+        }, [](uintptr_t, uint32_t index) { CHECK(index == 0); return 25; });
+    }
+    ~UnlockableFixture() { unlockables::use_fixture(nullptr, nullptr, nullptr); }
+};
+
+void reject_bad_records(UnlockableFixture& f, const sc_evidence_scope& scope) {
+    sc_unlockables_result value{};
+    f.rules[0][0] = 99;
+    unlockables::observe(f.address, scope, value);
+    CHECK(!value.records[0].validity && value.records[13].validity);
+    f.rules[0][0] = 42;
+    f.records[1][0] = f.records[0][0];
+    unlockables::observe(f.address, scope, value);
+    CHECK(!value.records[0].validity && !value.records[13].validity);
+    f.records[1][0] = reinterpret_cast<uintptr_t>(f.decls[1]);
+    f.records[0][2] = 0;
+    unlockables::observe(f.address, scope, value);
+    CHECK(!value.records[0].validity && value.records[13].validity);
+    f.manager[0x11c8 / 8] = 4097ull | (4097ull << 32);
+    unlockables::observe(f.address, scope, value);
+    CHECK(!value.records[13].validity && value.death_sequence_valid);
+}
+
+void check_unlockables(const registry::Request& request, const registry::Handler& handler,
+                       registry::ExecutionContext& context) {
+    native::Diagnostics queue;
+    const auto& input = std::get<sc_unlockables_request>(request);
+    auto* slot = queue.transient(input.execution, request, 0, 100);
+    CHECK(slot && queue.claim(101) == slot);
+    handler.execute(slot->payload, slot->value, context);
+    auto& out = slot->output<sc_unlockables_result>();
+    unlockables::finish(out, context.evidence_scope, out.checkpoint_revision);
+    auto done = slot->result;
+    done.state = SC_DIAGNOSTIC_EXECUTED;
+    done.completed_at_ms = 102;
+    native::Diagnostics::finish(*slot, done);
+    native::Diagnostics::Reply reply;
+    CHECK(queue.collect_transient(*slot, reply, 103) && !queue.identity_count());
+    Bytes bytes;
+    CHECK(v2::encode_native_result(reply.value, bytes));
+    CHECK(bytes.size() + 68 <= generated::max_frame);
+    generated::sc_unlockables_result wire{};
+    CHECK(generated::decode(bytes, wire));
+    CHECK(wire.execution.state == SC_DIAGNOSTIC_EXECUTED && wire.after_scope.readiness == SC_EVIDENCE_READY);
+    CHECK(wire.death_sequence_valid && wire.death_sequence == 19);
+    const auto& sticky = wire.records[0];
+    CHECK(sticky.validity && sticky.numUnlockableRules == 1);
+    CHECK(sticky.rule_0_statCount == 25);
+    CHECK(sticky.rule_0_statDuration == 4 && sticky.rule_0_satisfied && sticky.unlockableIsUnlocked);
+    CHECK(!std::strcmp(reinterpret_cast<const char*>(sticky.rule_0_statname.data()), "STAT_WEAKPOINT_DISABLE_ARACHNOTRON_STICKYBOMB"));
+    CHECK(wire.records[13].validity && !wire.records[13].rule_0_satisfied);
+    CHECK(wire.records[13].rule_0_statCount == 2);
+    CHECK(!wire.records[1].validity && !wire.records[31].validity);
+    auto changed = context.evidence_scope;
+    ++changed.process.lifecycle_generation;
+    auto value = std::get<sc_unlockables_result>(reply.value);
+    unlockables::finish(value, changed, value.checkpoint_revision);
+    CHECK(!value.records[0].validity);
+    CHECK(!value.death_sequence_valid && !value.after_scope.readiness);
+    value = std::get<sc_unlockables_result>(reply.value);
+    unlockables::finish(value, context.evidence_scope, value.checkpoint_revision + 1);
+    CHECK(!value.records[13].validity && !value.after_scope.readiness);
+}
+
+void unlockable_contract() {
+    const auto* descriptor = registry::descriptor(56, 1);
+    CHECK(descriptor && descriptor->execution == generated::Execution::native_frame);
+    const auto* handler = registry::handler(registry::Id::read_unlockables);
+    generated::submission envelope{};
+    envelope.reference.namespace_id.fill('a');
+    envelope.deadline_ms = 1000;
+    generated::NativeRequest request;
+    const Bytes payload(4, 0);
+    CHECK(!v2::native_payload(*descriptor, payload, envelope, request, generated::Operation::submit));
+    CHECK(v2::native_payload(*descriptor, payload, envelope, request, generated::Operation::read));
+    registry::LiveState live{};
+    live.save_admitted = true;
+    live.namespace_id.assign(64, 'b');
+    CHECK(handler && handler->admit(request, live) == SC_NATIVE_SCOPE_MISMATCH);
+    live.namespace_id.assign(64, 'a');
+    CHECK(!handler->admit(request, live));
+    terminal_deaths(live.namespace_id.c_str());
+    UnlockableFixture f;
+    registry::ExecutionContext context{};
+    context.player = f.address;
+    auto& scope = context.evidence_scope;
+    scope.readiness = SC_EVIDENCE_READY;
+    scope.process.lifecycle_generation = 2;
+    scope.save_binding[0] = 7;
+    strcpy_s(scope.namespace_id, live.namespace_id.c_str());
+    strcpy_s(scope.map_name, "game/sp/e1m3_cult/e1m3_cult");
+    sc_unlockables_result unavailable{};
+    unlockables::observe(f.address, scope, unavailable);
+    CHECK(!unavailable.records[0].validity && unavailable.death_sequence_valid);
+    f.bind();
+    check_unlockables(request, *handler, context);
+    reject_bad_records(f, scope);
 }
 
 void transient_model() {
@@ -523,6 +726,36 @@ void campaign_upload() {
         CHECK(old.request.row.id == 2 && old.request.count == 2);
         CHECK(old.rewards.known == (revision == 3 ? 1u : 0u));
         CHECK(campaign_fixture("campaign_commit_selection", revision).request.revision == 7);
+    }
+}
+Bytes fixture_body(const char* name) {
+    const auto bytes = fixture(name);
+    CHECK(bytes.size() >= generated::header_size_2);
+    return {bytes.begin() + generated::header_size_2, bytes.end()};
+}
+void prepare_fixtures(V2Connection& connection) {
+    const auto expected = fixture_body("queued_query");
+    for (const auto name : {"submit", "matching_duplicate"}) {
+        const auto result = connection.exchange(0, fixture_body(name), 2000);
+        CHECK(result.transport == ProbeResult::ok && result.wire == WireResult::ok);
+        CHECK(result.body == expected);
+    }
+    for (const auto name : {"conflicting_duplicate", "wrong_namespace", "wrong_binding", "campaign_row_known"}) {
+        const auto body = fixture_body(name);
+        generated::submission input; generated::command_reference reference; Bytes payload;
+        CHECK(v2::split_submission(body, input, payload) && v2_reference(input, payload, reference));
+        const auto result = connection.exchange(0, body, 2000);
+        CHECK(result.transport == ProbeResult::ok && result.wire == WireResult::ok);
+        CHECK(result.body == encode(reference) && result.body != expected);
+    }
+    auto truncated = fixture_body("submit"); truncated.pop_back();
+    auto read = submission(connection, "read-only"); read.reference.command_type = 1;
+    auto body = encode(read);
+    const auto payload = encode(generated::inspect_payload{generated::inspect_inspect_payload{}});
+    body.insert(body.end(), payload.begin(), payload.end());
+    for (const auto& invalid : {Bytes{}, truncated, body, fixture_body("unsupported_revision")}) {
+        const auto result = connection.exchange(0, invalid, 2000);
+        CHECK(result.transport == ProbeResult::ok && result.wire == WireResult::malformed && result.body.empty());
     }
 }
 void fixture_requests() {
@@ -612,12 +845,16 @@ void protocol_v2_contract(const wchar_t* mode, void (*park)(), void (*resume)(),
     using namespace sentinel;
     if (std::wcscmp(mode, L"v2")) return;
     fixture_requests(); fixture_responses(); command_families(); transient_model(); campaign_upload();
-    park(); softlock_contract(); V2Connection connection; reconnect(connection);
+    park(); refill_input(); unlockable_contract();
+    softlock_contract(); V2Connection connection; reconnect(connection);
     const auto hello = connection.exchange(6, {}, 2000); generated::hello_result supported;
     CHECK(hello.transport == ProbeResult::ok && generated::decode(hello.body, supported));
     CHECK(supported.max_frame == 16384 && supported.execution_slots == 8 && supported.full_result_ms == 30000 && supported.identity_capacity == 65536);
     CHECK(supported.supported.size() == generated::descriptor_count);
-    automap_revisions(connection); refused_v1(); framing(); identity(connection); observations(connection); reconnect(connection);
+    automap_revisions(connection);
+    connection.close(); refused_v1(); framing(); reconnect(connection);
+    identity(connection); observations(connection); reconnect(connection);
+    prepare_fixtures(connection);
     admission_refusals(connection, executions);
     dropped(connection, resume, park, executions);
     cancellation(connection, resume, park, entered, release, stage, executions);

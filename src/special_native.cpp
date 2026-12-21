@@ -2628,31 +2628,7 @@ Calls calls{nullptr, player, read, ensure, select, refill, present};
 
 namespace {
 std::atomic<uint64_t> key_state_checked{0};
-struct KeyLatch {
-    bool down = false, latched = true;
-    uint64_t released_at = 0;
-    int key = -1;
-
-    bool press(int vk, bool pressed, uint64_t now, bool enabled) {
-        if (key != vk || !enabled) {
-            key = vk; latched = true; released_at = 0; down = pressed;
-            return false;
-        }
-        if (!vk) { down = false; return false; }
-        if (latched) {
-            down = pressed;
-            if (pressed) released_at = 0;
-            else if (!released_at) released_at = now;
-            else if (now - released_at >= 120) { latched = false; released_at = 0; }
-            return false;
-        }
-        const bool rising = pressed && !down;
-        down = pressed;
-        if (rising) { latched = true; released_at = 0; }
-        return rising;
-    }
-};
-KeyLatch input_latches[2];
+ap_controls::KeyLatch toggle_latch;
 } // namespace
 
 void refresh_input_config() {
@@ -2669,6 +2645,7 @@ void refresh_input_config() {
     // a shared key can't dispatch two actions; conflicting files disable both
     const unsigned packed = !path_valid || keys.conflict() ? 0u : static_cast<unsigned>(keys.keys[0] | (keys.keys[1] << 8));
     configured_keys.store(packed, std::memory_order_relaxed);
+    ap_controls::set_refill_key(static_cast<int>(packed & 0xff));
     input_trace.record(save::BStage::profile_read, save::BStatus::succeeded, "control_bindings", 0,
         {{"path_valid", path_valid}, {"refill_vk", keys.keys[0]}, {"toggle_vk", keys.keys[1]},
          {"invalid", keys.invalid}, {"conflict", keys.conflict()}});
@@ -2734,7 +2711,6 @@ void poll_toggle_key(uintptr_t p,bool safe_gameplay,bool enabled,bool selection_
     static bool observed_down=false;
     static uint32_t attempts=0, dispatches=0, gate_refusals=0, admission_refusals=0;
     const auto count = [](uint32_t& value) { if (value != UINT32_MAX) ++value; };
-    // the packaged client owns refill requests and their ap ledger transaction
     constexpr unsigned i=1;
     const auto vk = static_cast<int>((keys >> (i * 8)) & 0xff);
     const bool down = vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -2742,11 +2718,11 @@ void poll_toggle_key(uintptr_t p,bool safe_gameplay,bool enabled,bool selection_
     const bool action_enabled = enabled && selection_route;
     observed_down = down;
     if (attempted) { count(attempts); if (!action_enabled) count(gate_refusals); }
-    const bool pressed = input_latches[i].press(vk, down, now, action_enabled);
+    const bool pressed = toggle_latch.press(vk, down, now, action_enabled);
     if (pressed) count(dispatches);
     input_trace.record(save::BStage::special_toggle, toggle_latch_status(attempted,action_enabled,pressed), "input_latch", 0,
         {{"vk", vk}, {"down", down}, {"enabled", action_enabled}, {"route_ready", selection_route},
-         {"latched", input_latches[i].latched},
+         {"latched", toggle_latch.latched},
          {"dispatched", pressed}, {"attempts", attempts}, {"dispatches", dispatches},
          {"gate_refusals", gate_refusals}, {"admission_refusals", admission_refusals}});
     if (!pressed) return;

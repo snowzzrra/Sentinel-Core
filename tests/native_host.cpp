@@ -1,9 +1,10 @@
+#include "tcp_bridge.h"
 #include "engine/builds/build_descriptor.h"
 #include "native_test_adapter.h"
 #include "native_runtime.h"
 #include "inspection_server.h"
 #include "sentinel_protocol_generated.h"
-#include "pipe_io.h"
+#include "win_io.h"
 #include "special.h"
 #include <intrin.h>
 #include <atomic>
@@ -175,6 +176,7 @@ struct Child {
         si.hStdOutput = si.hStdError = writer.value; si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
         std::wstring line = L"\"" + std::wstring(probe) + L"\" --pid " + std::to_wstring(GetCurrentProcessId()) + L" --json " + args;
         PROCESS_INFORMATION pi{};
+        test_tcp::local().inherit_for_probe();
         CHECK(CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
         process.value = pi.hProcess; CloseHandle(pi.hThread);
     }
@@ -182,6 +184,7 @@ struct Child {
         CHECK(WaitForSingleObject(process.value, 60000) == WAIT_OBJECT_0);
         DWORD code = 0; CHECK(GetExitCodeProcess(process.value, &code));
         CHECK(code == expected);
+        test_tcp::local().reconnect_after_probe();
         std::string text; char bytes[4096]; DWORD count = 0;
         while (ReadFile(output.value, bytes, sizeof(bytes), &count, nullptr) && count) text.append(bytes, count);
         CHECK(text.size() < 32768);
@@ -650,7 +653,7 @@ void installation_inspection_cases(const wchar_t* probe) {
     sc_save_admission_snapshot admission_status{};
     CHECK(sc_save_admission_inspect(SC_SAVE_ADMISSION_ABI_VERSION, sizeof(admission_status), &admission_status) == SC_OK);
     CHECK(admission_status.size == 160);
-    CHECK(admission_status.state == SC_SAVE_SESSION_DISABLED);
+    CHECK(admission_status.state == SC_SAVE_SESSION_PREPARED);
     const auto installation_query = query_save_installation(GetCurrentProcessId(), 1000);
     CHECK(installation_query.result == ProbeResult::ok);
     CHECK(installation_query.installation.attempt == 1);
@@ -659,7 +662,7 @@ void installation_inspection_cases(const wchar_t* probe) {
     CHECK(installation_json.find("\"operation\":\"save_installation\"") != std::string::npos);
     CHECK(installation_json.find("\"primary_failure\":{") != std::string::npos);
     CHECK(installation_json.find("GetTickCount64") != std::string::npos);
-    CHECK(installation_query.installation.primary_failure.sequence); // initial unknown-build refusal remains queryable
+    CHECK(installation_query.installation.primary_failure.sequence);
     sc_save_installation_snapshot installation_status{};
     CHECK(sc_save_installation_inspect(1, sizeof(installation_status), &installation_status) == SC_OK);
     CHECK(installation_status.primary_failure.sequence == installation_query.installation.primary_failure.sequence);
@@ -689,8 +692,25 @@ void fixture_frames() {
         }
 
 }
+int isolated_host(wchar_t** argv) {
+    test_tcp::Program copy(argv[0], 0);
+    const auto probe = std::filesystem::absolute(argv[1]).wstring();
+    auto line = L"\"" + copy.exe.wstring() + L"\" \"" + probe + L"\" \"" + argv[2] + L"\" --isolated";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(copy.exe.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr,
+                         copy.root.c_str(), &startup, &pi));
+    Handle process(pi.hProcess), thread(pi.hThread);
+    CHECK(WaitForSingleObject(process.value, INFINITE) == WAIT_OBJECT_0);
+    DWORD result = 1;
+    CHECK(GetExitCodeProcess(process.value, &result));
+    return static_cast<int>(result);
+}
 int wmain(int argc, wchar_t** argv) {
-    CHECK(argc == 3); const wchar_t* probe = argv[1];
+    if (argc == 3) return isolated_host(argv);
+    CHECK(argc == 4 && std::wcscmp(argv[3], L"--isolated") == 0);
+    const wchar_t* probe = argv[1];
     automap_cases();
     parked = CreateEventW(nullptr, TRUE, FALSE, nullptr); wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     gate_entered = CreateEventW(nullptr, TRUE, FALSE, nullptr); gate_release = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -701,7 +721,9 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(gate_release);
     CHECK(changed);
     Handle stop(CreateEventW(nullptr, TRUE, FALSE, nullptr)); CHECK(stop);
+    auto& bridge = test_tcp::local();
     CHECK(sc_initialize(SC_ABI_VERSION, SC_CAP_INSPECTION | SC_CAP_LIFECYCLE) == SC_OK);
+    bridge.attach(GetCurrentProcess());
     until([] { return native::inspect().availability == SC_NATIVE_DISABLED; });
     CHECK(native::inspect().reason == SC_NATIVE_UNKNOWN_BUILD);
     CHECK(!native::inspect().installed_hooks);
@@ -754,7 +776,8 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(native::retained());
     CHECK(sc_initialize(SC_ABI_VERSION, 0) == SC_UNLOAD_RETAINED);
     CHECK(native::inspect().availability == SC_NATIVE_RETAINED);
-    call_frame(); CHECK(originals.load() > original_count); // still valid pass-through trampolines after shutdown
+    call_frame(); CHECK(originals.load() > original_count);
+    bridge.detach();
     CHECK(query(GetCurrentProcessId(), 500).result == ProbeResult::endpoint_absent);
     finish_thread.store(true); resume(); callback.join();
     CloseHandle(parked); CloseHandle(wake); CloseHandle(gate_entered); CloseHandle(gate_release); CloseHandle(changed);

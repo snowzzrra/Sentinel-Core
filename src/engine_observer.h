@@ -38,6 +38,7 @@ struct Binding {
 Binding bind(Memory& memory, Image image, const char* disk_hash,
              uint32_t hash_reason, HANDLE stop, uint64_t deadline, bool exact_layout = false);
 Binding bind_host(Memory& memory, HANDLE stop);
+void* map_verified_host(HANDLE stop, uint64_t deadline);
 sc_engine_snapshot sample(Memory& memory, const Binding& binding, uint64_t sequence);
 sc_engine_snapshot unavailable(uint32_t reason);
 sc_engine_snapshot freshness(sc_engine_snapshot snapshot, uint64_t now);

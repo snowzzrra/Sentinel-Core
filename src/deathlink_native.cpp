@@ -68,6 +68,7 @@ void player_death_detour(uintptr_t self) {
         if (original_player_death) original_player_death(self);
         return;
     }
+    save::session().death_sequence.fetch_add(1, std::memory_order_relaxed);
     const auto now = GetTickCount64();
     const auto campaign=save::session().campaign_run.snapshot();
     if (campaign.restart_enabled) campaign_menu::menu().loaded(campaign.map.c_str(),campaign.stage_id);
@@ -237,10 +238,17 @@ bool player_alive(uintptr_t p) {
 
 bool admitted(const char* id) {
 #ifdef SC_NATIVE_TESTING
-    if (fixture_namespace[0]) return available() && !std::memcmp(id, fixture_namespace, 65);
+    if (fixture_namespace[0]) return available() && !std::strcmp(id, fixture_namespace);
 #endif
     return available() && save::session().state() == save::SessionState::admitted &&
         save::session().accepts_requests() && !std::memcmp(id, save::session().namespace_id().c_str(), 65);
+}
+
+bool death_sequence(const char* id, uint64_t& value) {
+    value = 0;
+    if (!id || !admitted(id)) return false;
+    value = save::session().death_sequence.load(std::memory_order_relaxed);
+    return true;
 }
 
 void tick_native() { save::session().campaign_run.restart_tick(GetTickCount64()); tick(calls); }
@@ -252,7 +260,11 @@ void execute_native(const sc_deathlink_request& request, sc_deathlink_result& ou
 }
 
 #ifdef SC_NATIVE_TESTING
-void test_terminal_death() { player_death_detour(0); }
+void test_terminal_death(bool remote) {
+    const bool previous = application_active.exchange(remote);
+    player_death_detour(0);
+    application_active.store(previous);
+}
 char test_extra_life() {
     const auto previous=original_extra_life;
     original_extra_life=+[](uintptr_t,uintptr_t)->char { return 1; };

@@ -1,4 +1,4 @@
-// Generated from protocol/schema.json; regenerate: python -B tools/generate_protocol.py; schema-sha256: eebb719b8fbf515327882c76597b79b2eece3eb9feec94161bfe2edf2bf0b92c; generator-format: 1. DO NOT EDIT.
+// Generated from protocol/schema.json; regenerate: python -B tools/generate_protocol.py; schema-sha256: dfa6bdb7bd208a544ae58e224c5d6a115118ee47810ea47f0fc01e03f8f231d1; generator-format: 1. DO NOT EDIT.
 #include "sentinel_protocol_generated.h"
 #include <algorithm>
 #include <cstring>
@@ -119,6 +119,9 @@ template<class C> bool transfer(C&, currencies_observe_payload&);
 template<class C> bool transfer(C&, currencies_grant_payload&);
 template<class C> bool transfer(C&, progression_observe_payload&);
 template<class C> bool transfer(C&, sc_progression_result&);
+template<class C> bool transfer(C&, unlockables_observe_payload&);
+template<class C> bool transfer(C&, sc_unlockable_record&);
+template<class C> bool transfer(C&, sc_unlockables_result&);
 template<class C> bool transfer(C&, mission_access_observe_payload&);
 template<class C> bool transfer(C&, sc_mission_access_result&);
 template<class C> bool transfer(C&, campaign_row_known_rewards_payload&);
@@ -154,6 +157,7 @@ template<class C> bool transfer(C&, support_dump_payload&);
 template<class C> bool transfer(C&, currencies_payload&);
 template<class C> bool transfer(C&, progression_payload&);
 template<class C> bool transfer(C&, mission_access_payload&);
+template<class C> bool transfer(C&, read_unlockables_payload&);
 template<class C> bool transfer(C&, campaign_row_payload_revision1&);
 template<class C> bool transfer(C&, campaign_row_payload_revision2&);
 template<class C> bool transfer(C&, campaign_row_payload_revision3&);
@@ -1220,6 +1224,36 @@ template<class C> bool transfer(C& c, sc_progression_result& v) {
         (v.meat_hook == 0 || v.meat_hook == 1 || v.meat_hook == 2) &&
         c.sequence(v.mastery_proof) && std::all_of(v.mastery_proof.begin(), v.mastery_proof.end(), [](auto item) { return (item == 0); });
 }
+template<class C> bool transfer(C&, unlockables_observe_payload&) {
+    return true;
+}
+template<class C> bool transfer(C& c, sc_unlockable_record& v) {
+    return c.sequence(v.unlockable) &&
+        c.item(v.validity) &&
+        (v.validity == 0 || v.validity == 1) &&
+        c.item(v.numUnlockableRules) &&
+        v.numUnlockableRules <= 1ULL &&
+        c.sequence(v.rule_0_statname) &&
+        c.item(v.rule_0_statCount) &&
+        v.rule_0_statCount >= 0 &&
+        c.item(v.rule_0_statDuration) &&
+        v.rule_0_statDuration >= 0 &&
+        c.item(v.rule_0_satisfied) &&
+        (v.rule_0_satisfied == 0 || v.rule_0_satisfied == 1) &&
+        c.item(v.unlockableIsUnlocked) &&
+        (v.unlockableIsUnlocked == 0 || v.unlockableIsUnlocked == 1);
+}
+template<class C> bool transfer(C& c, sc_unlockables_result& v) {
+    return c.item(v.execution) &&
+        c.item(v.before_scope) &&
+        c.item(v.after_scope) &&
+        c.item(v.checkpoint_revision) &&
+        c.item(v.death_sequence) &&
+        c.item(v.death_sequence_valid) &&
+        (v.death_sequence_valid == 0 || v.death_sequence_valid == 1) &&
+        c.sequence(v.records) &&
+        unique_by(v.records, [](const auto& item) { return item.unlockable; });
+}
 template<class C> bool transfer(C& c, mission_access_observe_payload& v) {
     return c.item(v.stage_id) &&
         v.stage_id >= 1ULL;
@@ -1895,6 +1929,20 @@ template<class C> bool transfer(C& c, mission_access_payload& v) {
     case 0: {
         mission_access_observe_payload value{};
         if constexpr (!C::reading) value = std::get<mission_access_observe_payload>(v);
+        if (!transfer(c, value)) return false;
+        v = std::move(value); return true;
+    }
+    default: return false;
+    }
+}
+template<class C> bool transfer(C& c, read_unlockables_payload& v) {
+    uint32_t tag = 0;
+    if (v.index() == 0) tag = 0;
+    if (!c.item(tag)) return false;
+    switch (tag) {
+    case 0: {
+        unlockables_observe_payload value{};
+        if constexpr (!C::reading) value = std::get<unlockables_observe_payload>(v);
         if (!transfer(c, value)) return false;
         v = std::move(value); return true;
     }
@@ -3250,6 +3298,39 @@ bool decode(const Bytes& in, sc_progression_result& out) {
     if (!transfer(c, value) || c.pos != in.size()) return false;
     out = std::move(value); return true;
 }
+bool encode(const unlockables_observe_payload& source, Bytes& out) {
+    Writer c; auto value = source;
+    if (!transfer(c, value)) return false;
+    out = std::move(c.data); return true;
+}
+bool decode(const Bytes& in, unlockables_observe_payload& out) {
+    if (in.size() > max_frame) return false;
+    Reader c{in}; unlockables_observe_payload value{};
+    if (!transfer(c, value) || c.pos != in.size()) return false;
+    out = std::move(value); return true;
+}
+bool encode(const sc_unlockable_record& source, Bytes& out) {
+    Writer c; auto value = source;
+    if (!transfer(c, value)) return false;
+    out = std::move(c.data); return true;
+}
+bool decode(const Bytes& in, sc_unlockable_record& out) {
+    if (in.size() > max_frame) return false;
+    Reader c{in}; sc_unlockable_record value{};
+    if (!transfer(c, value) || c.pos != in.size()) return false;
+    out = std::move(value); return true;
+}
+bool encode(const sc_unlockables_result& source, Bytes& out) {
+    Writer c; auto value = source;
+    if (!transfer(c, value)) return false;
+    out = std::move(c.data); return true;
+}
+bool decode(const Bytes& in, sc_unlockables_result& out) {
+    if (in.size() > max_frame) return false;
+    Reader c{in}; sc_unlockables_result value{};
+    if (!transfer(c, value) || c.pos != in.size()) return false;
+    out = std::move(value); return true;
+}
 bool encode(const mission_access_observe_payload& source, Bytes& out) {
     Writer c; auto value = source;
     if (!transfer(c, value)) return false;
@@ -3635,6 +3716,17 @@ bool decode(const Bytes& in, mission_access_payload& out) {
     if (!transfer(c, value) || c.pos != in.size()) return false;
     out = std::move(value); return true;
 }
+bool encode(const read_unlockables_payload& source, Bytes& out) {
+    Writer c; auto value = source;
+    if (!transfer(c, value)) return false;
+    out = std::move(c.data); return true;
+}
+bool decode(const Bytes& in, read_unlockables_payload& out) {
+    if (in.size() > max_frame) return false;
+    Reader c{in}; read_unlockables_payload value{};
+    if (!transfer(c, value) || c.pos != in.size()) return false;
+    out = std::move(value); return true;
+}
 bool encode(const campaign_row_payload_revision1& source, Bytes& out) {
     Writer c; auto value = source;
     if (!transfer(c, value)) return false;
@@ -3830,6 +3922,9 @@ const VariantPolicy policies_progression[] = {
 const VariantPolicy policies_mission_access[] = {
     {0, Operation::read, Admission::S, Execution::snapshot, "observation", "campaign"},
 };
+const VariantPolicy policies_read_unlockables[] = {
+    {0, Operation::read, Admission::G, Execution::native_frame, "observation", "unlockables"},
+};
 }
 const Descriptor descriptors[] = {
     {1, 1, "inspect", "{\"id\":1,\"name\":\"inspect\",\"payload_revisions\":[1],\"operations\":[\"read\"],\"payload\":{\"tag_type\":\"u32\",\"variants\":[{\"tag\":0,\"name\":\"inspect\",\"type\":\"inspect_inspect_payload\",\"operation\":\"read\",\"admission\":\"P\",\"effect\":\"observation\",\"execution\":\"snapshot\",\"availability\":\"inspect\"}]},\"result\":\"sc_status\",\"admission\":\"P\",\"availability\":\"inspect\",\"execution\":\"snapshot\",\"evidence\":\"feature_result\",\"ack\":\"none\",\"revision_types\":[{\"revision\":1,\"payload_variants\":[\"inspect_inspect_payload\"]}]}", Admission::P, Execution::snapshot, Evidence::feature_result, Ack::none, policies_inspect, std::size(policies_inspect), &decode_variant<inspect_payload, Payload>, &encode_variant<inspect_payload, Payload>, &decode_variant<sc_status, Result>, &encode_variant<sc_status, Result>, &native_matches<NativeRead>},
@@ -3873,6 +3968,7 @@ const Descriptor descriptors[] = {
     {53, 1, "currencies", "{\"id\":53,\"name\":\"currencies\",\"payload_revisions\":[1],\"operations\":[\"ack\",\"cancel\",\"query\",\"read\",\"submit\"],\"payload\":{\"tag_type\":\"u32\",\"variants\":[{\"tag\":0,\"name\":\"observe\",\"type\":\"currencies_observe_payload\",\"operation\":\"read\",\"admission\":\"G\",\"effect\":\"observation\",\"execution\":\"native_frame\",\"availability\":\"currencies\"},{\"tag\":1,\"name\":\"grant\",\"type\":\"currencies_grant_payload\",\"operation\":\"submit\",\"admission\":\"G\",\"effect\":\"feature_readback\",\"execution\":\"native_frame\",\"availability\":\"currencies\"}]},\"result\":\"sc_currency_result\",\"admission\":\"G\",\"availability\":\"currencies\",\"execution\":\"native_frame\",\"evidence\":\"feature_result\",\"ack\":\"terminal_consumed\",\"revision_types\":[{\"revision\":1,\"payload_variants\":[\"currencies_observe_payload\",\"currencies_grant_payload\"]}]}", Admission::G, Execution::native_frame, Evidence::feature_result, Ack::terminal_consumed, policies_currencies, std::size(policies_currencies), &decode_variant<currencies_payload, Payload>, &encode_variant<currencies_payload, Payload>, &decode_variant<sc_currency_result, Result>, &encode_variant<sc_currency_result, Result>, &native_matches<::sc_currency_request>},
     {54, 1, "progression", "{\"id\":54,\"name\":\"progression\",\"payload_revisions\":[1],\"operations\":[\"read\"],\"payload\":{\"tag_type\":\"u32\",\"variants\":[{\"tag\":0,\"name\":\"observe\",\"type\":\"progression_observe_payload\",\"operation\":\"read\",\"admission\":\"G\",\"effect\":\"observation\",\"execution\":\"native_frame\",\"availability\":\"inventory\"}]},\"result\":\"sc_progression_result\",\"admission\":\"G\",\"availability\":\"inventory\",\"execution\":\"native_frame\",\"evidence\":\"feature_result\",\"ack\":\"none\",\"revision_types\":[{\"revision\":1,\"payload_variants\":[\"progression_observe_payload\"]}]}", Admission::G, Execution::native_frame, Evidence::feature_result, Ack::none, policies_progression, std::size(policies_progression), &decode_variant<progression_payload, Payload>, &encode_variant<progression_payload, Payload>, &decode_variant<sc_progression_result, Result>, &encode_variant<sc_progression_result, Result>, &native_matches<::sc_progression_request>},
     {55, 1, "mission_access", "{\"id\":55,\"name\":\"mission_access\",\"payload_revisions\":[1],\"operations\":[\"read\"],\"payload\":{\"tag_type\":\"u32\",\"variants\":[{\"tag\":0,\"name\":\"observe\",\"type\":\"mission_access_observe_payload\",\"operation\":\"read\",\"admission\":\"S\",\"effect\":\"observation\",\"execution\":\"snapshot\",\"availability\":\"campaign\"}]},\"result\":\"sc_mission_access_result\",\"admission\":\"S\",\"availability\":\"campaign\",\"execution\":\"snapshot\",\"evidence\":\"feature_result\",\"ack\":\"none\",\"revision_types\":[{\"revision\":1,\"payload_variants\":[\"mission_access_observe_payload\"]}]}", Admission::S, Execution::snapshot, Evidence::feature_result, Ack::none, policies_mission_access, std::size(policies_mission_access), &decode_variant<mission_access_payload, Payload>, &encode_variant<mission_access_payload, Payload>, &decode_variant<sc_mission_access_result, Result>, &encode_variant<sc_mission_access_result, Result>, &native_matches<::sc_mission_access_request>},
+    {56, 1, "read_unlockables", "{\"id\":56,\"name\":\"read_unlockables\",\"payload_revisions\":[1],\"operations\":[\"read\"],\"payload\":{\"tag_type\":\"u32\",\"variants\":[{\"tag\":0,\"name\":\"observe\",\"type\":\"unlockables_observe_payload\",\"operation\":\"read\",\"admission\":\"G\",\"effect\":\"observation\",\"execution\":\"native_frame\",\"availability\":\"unlockables\"}]},\"result\":\"sc_unlockables_result\",\"admission\":\"G\",\"availability\":\"unlockables\",\"execution\":\"native_frame\",\"evidence\":\"feature_result\",\"ack\":\"none\",\"revision_types\":[{\"revision\":1,\"payload_variants\":[\"unlockables_observe_payload\"]}]}", Admission::G, Execution::native_frame, Evidence::feature_result, Ack::none, policies_read_unlockables, std::size(policies_read_unlockables), &decode_variant<read_unlockables_payload, Payload>, &encode_variant<read_unlockables_payload, Payload>, &decode_variant<sc_unlockables_result, Result>, &encode_variant<sc_unlockables_result, Result>, &native_matches<::sc_unlockables_request>},
 };
 const size_t descriptor_count = std::size(descriptors);
 }

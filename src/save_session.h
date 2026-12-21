@@ -109,6 +109,7 @@ public:
     Installation installation;
     NativeWrites native_writes;
     Campaign campaign_run;
+    std::atomic<uint64_t> death_sequence{0};
     BTrace btrace;
     ~Session();
     storage::Result configure(const storage::Descriptor&, std::unique_ptr<storage::Namespace>);

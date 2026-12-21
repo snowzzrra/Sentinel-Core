@@ -19,6 +19,7 @@
 #include <cstring>
 
 namespace sentinel::save {
+StartupGate startup_gate;
 namespace {
 MH_STATUS WINAPI enable_root_hook(void*);
 MH_STATUS WINAPI disable_root_hook(void*);
@@ -42,7 +43,6 @@ SaveReference* save_factory_detour(uintptr_t manager, SaveReference* out, uint32
 }
 using RootInit = void (*)(uintptr_t);
 RootInit original_root = nullptr;
-StartupGate startup_gate;
 bool startup_gate_deferred = false;
 uintptr_t startup_image=0, startup_expected_root=0, startup_expected_caller=0;
 CollectorCalls calls{};
@@ -179,7 +179,7 @@ void root_detour(uintptr_t root, uintptr_t caller, RootInit original) {
     const bool ready=result.state==StartupGate::State::ready;
     startup_gate.record(session().btrace,ready?BStatus::succeeded:BStatus::refused,
         ready?"startup_gate_root_released":"startup_gate_root_installation_unavailable",result.state,result.error);
-    if (!ready) session().reject(SessionFault::installation);
+    if (!ready && !startup_gate.tcp()) session().reject(SessionFault::installation);
     const bool entered=ready && session().startup_enter(root,caller,GetCurrentThreadId());
     // RootInit must initialize the native manager even after startup refusal.
     invoke_root(root, entered, original);
@@ -690,20 +690,14 @@ MH_STATUS WINAPI remove_save_hook(void* site) {
     return drain_native_startup() ? MH_RemoveHook(site) : MH_ERROR_MEMORY_PROTECT;
 }
 }
-void configure_prelaunch() {
-    if (session().configured()) return;
+static void activate_prelaunch(sc_install_event event, const storage::Descriptor& descriptor) {
     auto& record = session().installation;
-    record.initialize();
-    auto event = record.begin(SC_INSTALL_PRELAUNCH);
-    storage::Descriptor descriptor;
-    bool requested = false;
-    auto result = prelaunch::resolve(descriptor, requested);
-    if (!requested && result.ok()) { record.finish(event); return; }
     std::unique_ptr<storage::Namespace> lease;
-    if (result.ok()) result = storage::reopen(descriptor, lease);
+    auto result = storage::reopen(descriptor, lease);
     record.finish(event, result.ok() ? SC_NATIVE_NONE : SC_NATIVE_BINDING_FAILED, SC_INSTALL_UNKNOWN, result.win32_error);
+    if (!startup_gate.pending()) return;
     if (result.ok()) {
-        // the one-use descriptor/lease owner must survive even when startup is missed or binding fails before any native hook becomes reachable
+        // the namespace lease must outlive failed hook installation
         HMODULE module = nullptr;
         event = record.begin(SC_INSTALL_PIN);
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -717,6 +711,44 @@ void configure_prelaunch() {
     }
     if (result.ok()) result = session().configure(descriptor, std::move(lease));
     if (!result.ok()) session().reject(SessionFault::descriptor);
+}
+void configure_prelaunch() {
+    if (session().configured() || startup_gate.tcp()) return;
+    const auto event = session().installation.begin(SC_INSTALL_PRELAUNCH);
+    storage::Result result;
+    try {
+        if (startup_gate.arm(3000)) result = prelaunch::prepare_tcp();
+        else result = {storage::Outcome::io_error, GetLastError()};
+    } catch (...) { result = {storage::Outcome::io_error, ERROR_UNHANDLED_EXCEPTION}; }
+    session().installation.finish(event, result.ok() ? SC_NATIVE_NONE : SC_NATIVE_BINDING_FAILED,
+                                  SC_INSTALL_UNKNOWN, result.win32_error);
+    if (!result.ok()) {
+        startup_gate.fail();
+        session().reject(SessionFault::descriptor);
+    }
+}
+static void reject_startup() {
+    if (startup_gate.tcp() && !startup_gate.pending() &&
+        startup_gate.outcome() == StartupGate::State::missed) {
+        session().installation.startup(2);
+        session().reject(SessionFault::missed_startup);
+    } else session().reject(SessionFault::installation);
+}
+static bool admit_tcp(HANDLE stop) {
+    if (!startup_gate.await_proof(stop)) return false;
+    if (!prelaunch::control_matches()) { startup_gate.fail(StartupGate::State::mismatch); return false; }
+    if (!startup_gate.pending()) return false;
+    activate_prelaunch(session().installation.begin(SC_INSTALL_PRELAUNCH), prelaunch::tcp_control().descriptor);
+    return startup_gate.pending() && session().state() == SessionState::prepared;
+}
+void finish_tcp_startup(bool inspection_only, HANDLE stop) {
+    if (!startup_gate.tcp() || startup_gate.outcome() == StartupGate::State::ready) return;
+    {
+        StartupGate::Completion completion(startup_gate, &session().btrace);
+        if (inspection_only && prelaunch::tcp_control().descriptor.campaign.intent == storage::CampaignIntent::none &&
+            admit_tcp(stop)) completion.ready();
+    }
+    if (startup_gate.outcome() != StartupGate::State::ready) reject_startup();
 }
 bool owner_retained() { return owner_pinned.load(std::memory_order_acquire); }
 static bool validate_profile_factory_calls(Installation& record, engine::Memory& memory, const engine::Image& image) {
@@ -803,48 +835,68 @@ static bool validate_remaining_save_targets(Installation& record, engine::LocalM
     auto& targets = save_targets;
     for (unsigned i = 1; i < targets.size(); ++i) {
         targets[i] = builds::steam_20260818().save_target(binding.image.base, i);
-        if (native::validate_recorded(record, memory, binding.image, targets[i], stop, GetTickCount64() + 3000, 2, i)) {
-            save_install_cancelled(stop, gate_completion); session().reject(SessionFault::installation); return false;
+        if (native::validate_recorded(record, memory, binding.image, targets[i], stop, startup_gate.target_deadline(), 2, i)) {
+            save_install_cancelled(stop, gate_completion); reject_startup(); return false;
         }
     }
     return true;
 }
-void install_native_hooks(const engine::Binding& binding, HANDLE stop) {
-    if (session().state() != SessionState::prepared) return;
+static bool arm_save_hooks(const engine::Binding& binding) {
     auto& record = session().installation;
     auto event = record.begin(SC_INSTALL_SAVE_BINDING);
     if (binding.metadata.profile != SC_PROFILE_STEAM_20260818 ||
         binding.root != binding.image.base + 0x45ea6f0) {
         record.finish(event, SC_NATIVE_BINDING_FAILED);
-        session().reject(SessionFault::installation); return;
+        session().reject(SessionFault::installation); return false;
     }
     record.finish(event);
-    engine::LocalMemory memory;
-    auto& targets = save_targets;
     save_binding = binding;
-    if (!startup_gate.arm()) {
+    if (!startup_gate.tcp() && !startup_gate.arm()) {
         session().btrace.record(BStage::startup_gate,BStatus::refused,"startup_gate_event_creation_failed",0,
             {{"win32",GetLastError()}});
-        session().reject(SessionFault::installation); return;
+        session().reject(SessionFault::installation); return false;
     }
-    hooks::Transaction attempt;
-    StartupGate::Completion gate_completion(startup_gate,&session().btrace);
+    return true;
+}
+static bool startup_available(engine::LocalMemory& memory, const engine::Binding& binding) {
+    uintptr_t manager = 0;
+    if (!memory.copy(binding.root + 0x9b38, &manager, sizeof(manager)).reason && !manager)
+        return startup_gate.pending();
+    startup_gate.fail(StartupGate::State::missed);
+    return false;
+}
+static bool install_root(engine::LocalMemory& memory, const engine::Binding& binding, HANDLE stop,
+                         StartupGate::Completion& gate_completion) {
+    auto& targets = save_targets;
+    auto& record = session().installation;
     startup_image=binding.image.base; startup_expected_root=binding.root;
     startup_expected_caller=binding.image.base+0x4323fc;
     targets[0]=builds::steam_20260818().save_target(binding.image.base,0);
-    if (native::validate_recorded(record,memory,binding.image,targets[0],stop,GetTickCount64()+3000,2,0)) {
-        save_install_cancelled(stop, gate_completion); session().reject(SessionFault::installation); return;
+    if (native::validate_recorded(record,memory,binding.image,targets[0],stop,startup_gate.target_deadline(),2,0)) {
+        save_install_cancelled(stop, gate_completion); return false;
     }
     const auto arm = observe_startup_arm(memory, binding, targets[0]);
     startup_gate.observe_arm(arm);
-    // Presence is evidence only: neither a null manager nor a matching dispatch
-    // can retrospectively qualify a native startup that already passed.
+    if (startup_gate.tcp() && (arm.manager_present || arm.manager_read_reason)) {
+        startup_gate.fail(StartupGate::State::missed);
+        return false;
+    }
     startup_gate.record(session().btrace,BStatus::pending,arm.manager_present?
         "startup_gate_manager_already_published":"startup_gate_arming",StartupGate::State::pending);
     const hooks::HookSpec root_spec[]{hooks::bind(targets[0].address, root_detour_entry, original_root)};
-    if (save_install_cancelled(stop, gate_completion) || !root_hooks.install(root_spec, stop)) {
-        session().reject(SessionFault::installation); return;
-    }
+    if (save_install_cancelled(stop, gate_completion) || !root_hooks.install(root_spec, stop)) return false;
+    if (!startup_gate.tcp()) return true;
+    return startup_available(memory, binding) && admit_tcp(stop) && startup_available(memory, binding);
+}
+void install_native_hooks(const engine::Binding& binding, HANDLE stop) {
+    if (startup_gate.tcp() ? !startup_gate.pending() : session().state() != SessionState::prepared) return;
+    if (!arm_save_hooks(binding)) return;
+    auto& record = session().installation;
+    auto& targets = save_targets;
+    engine::LocalMemory memory;
+    hooks::Transaction attempt;
+    StartupGate::Completion gate_completion(startup_gate,&session().btrace);
+    if (!install_root(memory, binding, stop, gate_completion)) { reject_startup(); return; }
     if (!validate_remaining_save_targets(record, memory, binding, stop, gate_completion)) return;
     save_initializer = 0;
 #ifdef SC_NATIVE_TESTING
@@ -893,6 +945,7 @@ void install_native_hooks(const engine::Binding& binding, HANDLE stop) {
         specs[i] = {targets[index].address, detours[i], &save_originals[i], index,
                     static_cast<uint32_t>(targets[index].address - binding.image.base)};
     }
+    if (startup_gate.tcp() && !startup_available(memory, binding)) { reject_startup(); return; }
     if (!publish_save_policy(binding, specs, stop, gate_completion)) return;
     startup_gate_deferred = true;
     attempt.commit();
@@ -900,6 +953,7 @@ void install_native_hooks(const engine::Binding& binding, HANDLE stop) {
 }
 bool complete_native_installation(bool native_ready, HANDLE stop) {
     if (!startup_gate_deferred) {
+        if (startup_gate.tcp()) { startup_gate.fail(); return false; }
         if (!native_ready && session().campaign_requested()) session().reject(SessionFault::installation);
         return native_ready && (!session().campaign_requested() || session().state() == SessionState::prepared);
     }
@@ -915,12 +969,14 @@ bool complete_native_installation(bool native_ready, HANDLE stop) {
             session().reject(SessionFault::installation);
             return false;
         }
+        engine::LocalMemory memory;
+        if (startup_gate.tcp() && !startup_available(memory, save_binding)) { reject_startup(); return false; }
         auto& record = session().installation;
         record.finish(record.begin(SC_INSTALL_READY));
         gate_completion.ready();
     }
     const bool ready = startup_gate.wait().state == StartupGate::State::ready;
-    if (!ready) session().reject(SessionFault::installation);
+    if (!ready) reject_startup();
     return ready;
 }
 bool drain_native_startup() {

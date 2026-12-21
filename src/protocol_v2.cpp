@@ -49,6 +49,9 @@ NativeRequest mission_access(const Payload& decoded, const submission& input, ui
 NativeRequest progression(const Payload&, const submission& input, uint32_t) {
     return request<::sc_progression_request>(input, 0);
 }
+NativeRequest read_unlockables(const Payload&, const submission& input, uint32_t) {
+    return request<::sc_unlockables_request>(input, 0);
+}
 NativeRequest currencies(const Payload& decoded, const submission& input, uint32_t) {
     const auto& payload = std::get<currencies_payload>(decoded);
     auto out = request<::sc_currency_request>(input, static_cast<uint32_t>(payload.index()));
@@ -182,6 +185,25 @@ bool fingerprint(const submission& input, const NativeRequest& payload, std::arr
     }, payload);
     return supported && writer.valid && sha256(bytes, out);
 }
+CommandError prepare(const submission& input, const Bytes& payload, NativeRequest& value, command_reference& out) {
+    const auto& ref = input.reference;
+    out = {ref.scope, ref.namespace_id, ref.command_id, ref.command_type, ref.payload_revision, {}};
+    const auto end = descriptors + descriptor_count;
+    const auto found = std::find_if(descriptors, end, [&](const auto& entry) {
+        return entry.id == ref.command_type && entry.revision == ref.payload_revision;
+    });
+    if (found == end) return CommandError::unsupported_revision;
+    if (!v2::native_payload(*found, payload, input, value, Operation::submit)) return CommandError::malformed;
+    return fingerprint(input, value, out.fingerprint) ? CommandError::none : CommandError::malformed;
+}
+WireResult prepare_response(const Bytes& body, Bytes& response) {
+    submission input; Bytes payload;
+    NativeRequest value; command_reference reference;
+    response.clear();
+    if (!split_submission(body, input, payload)) return WireResult::malformed;
+    if (prepare(input, payload, value, reference) != CommandError::none) return WireResult::malformed;
+    return encode(reference, response) ? WireResult::ok : WireResult::malformed;
+}
 bool encode_native_result(const NativeResult& result, Bytes& bytes) {
     return std::visit([&](const auto& value) {
         using T = std::decay_t<decltype(value)>;
@@ -293,7 +315,8 @@ using Adapter = NativeRequest (*)(const Payload&, const submission&, uint32_t);
 struct PayloadAdapter { uint16_t id; Adapter convert; };
 const PayloadAdapter adapters[] = {{14, backup}, {18, points}, {22, campaign}, {23, campaign}, {24, campaign},
     {25, inventory}, {29, arsenal}, {33, runes}, {37, special}, {41, deathlink}, {45, automap}, {46, command},
-    {50, combat}, {51, presentation}, {52, command}, {53, currencies}, {54, progression}, {55, mission_access}};
+    {50, combat}, {51, presentation}, {52, command}, {53, currencies}, {54, progression}, {55, mission_access},
+    {56, read_unlockables}};
 }
 bool native_payload(const Descriptor& descriptor, const Bytes& bytes, const submission& input, NativeRequest& out, Operation operation) {
     Payload payload;

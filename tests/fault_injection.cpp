@@ -29,10 +29,11 @@
 extern "C" int sc_test_hooks_active() { return sentinel::testing::hooks_active(); }
 
 namespace sentinel::testing {
-std::atomic<uint16_t> dropped_operation{0};
+std::atomic<int> dropped_operation{-1};
 void drop_reply(uint16_t operation) { dropped_operation.store(operation); }
-bool drop_pipe_reply(uint16_t operation) {
-    return dropped_operation.compare_exchange_strong(operation, 0);
+bool consume_dropped_reply(uint16_t operation) {
+    int expected = operation;
+    return dropped_operation.compare_exchange_strong(expected, -1);
 }
 namespace {
 FileFault file_mode = FileFault::none;

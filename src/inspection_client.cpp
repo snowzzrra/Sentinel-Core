@@ -1,5 +1,8 @@
+#include <winsock2.h>
+#include <charconv>
+#pragma comment(lib, "ws2_32.lib")
 #include "sentinel_inspection.h"
-#include "pipe_io.h"
+#include "inspection_stream.h"
 #include "protocol_v2.h"
 #include "client_payload.h"
 #include "commands.h"
@@ -61,26 +64,46 @@ bool identify_process(uint32_t pid, const sc_diagnostic_request* expected, Handl
     result.host_path.assign(path, path_size);
     return true;
 }
-DWORD open_endpoint(uint32_t pid, uint64_t deadline, Handle& pipe, Inspection& result) {
-    const auto name = pipe_name_v2(pid);
-    for (;;) {
-        result.failure_stage = "pipe_open";
-        pipe.value = CreateFileW(name.c_str(), client_access, 0, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-        if (pipe) break;
-        const DWORD error = GetLastError();
-        if (error != ERROR_PIPE_BUSY) return error;
-        const DWORD wait = remaining(deadline);
-        if (!wait) return ERROR_TIMEOUT;
-        result.failure_stage = "pipe_wait";
-        if (!WaitNamedPipeW(name.c_str(), wait)) return GetLastError();
-    }
-    ULONG server_pid = 0;
-    result.failure_stage = "pipe_server_identity";
-    if (!GetNamedPipeServerProcessId(pipe.value, &server_pid)) return GetLastError();
-    result.server_pid = server_pid;
+struct Network {
+    WSADATA data{};
+    int error = WSAStartup(MAKEWORD(2, 2), &data);
+    ~Network() { if (!error) WSACleanup(); }
+};
+// the test bridge lends its authenticated socket to one probe at a time
+DWORD test_socket(uint32_t pid, SOCKET& fd) {
+    const auto name = "SENTINEL_TEST_SOCKET_" + std::to_string(pid);
+    char value[32]{};
+    const auto n = GetEnvironmentVariableA(name.c_str(), value, sizeof(value));
+    if (!n) return ERROR_FILE_NOT_FOUND;
+    if (n >= sizeof(value)) return ERROR_INVALID_DATA;
+    SOCKET candidate = INVALID_SOCKET;
+    const auto parsed = std::from_chars(value, value + n, candidate);
+    if (parsed.ec != std::errc{} || parsed.ptr != value + n) return ERROR_INVALID_DATA;
+    static Network network;
+    if (network.error) return ERROR_NOT_READY;
+    sockaddr_in peer{};
+    int size = sizeof(peer);
+    if (getpeername(candidate, reinterpret_cast<sockaddr*>(&peer), &size)) return ERROR_FILE_NOT_FOUND;
+    if (peer.sin_family != AF_INET || peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return ERROR_ACCESS_DENIED;
+    fd = candidate;
     return ERROR_SUCCESS;
 }
+struct TestStream final : v2::Stream {
+    SOCKET fd;
+    explicit TestStream(SOCKET socket) : fd(socket) {}
+    DWORD transfer(bool write, void* data, DWORD size, DWORD& count, DWORD timeout) override {
+        const int option = write ? SO_SNDTIMEO : SO_RCVTIMEO;
+        if (setsockopt(fd, SOL_SOCKET, option, reinterpret_cast<const char*>(&timeout), sizeof(timeout)))
+            return ERROR_CONNECTION_ABORTED;
+        auto* bytes = static_cast<char*>(data);
+        const int length = static_cast<int>(size);
+        const int n = write ? send(fd, bytes, length, 0) : recv(fd, bytes, length, 0);
+        if (!n) return ERROR_CONNECTION_ABORTED;
+        if (n < 0) return WSAGetLastError() == WSAETIMEDOUT ? ERROR_TIMEOUT : ERROR_CONNECTION_ABORTED;
+        count = static_cast<DWORD>(n);
+        return ERROR_SUCCESS;
+    }
+};
 bool live_process(HANDLE process, Inspection& result) {
     const auto wait = WaitForSingleObject(process, 0);
     if (wait == WAIT_FAILED) result.target_wait_error = GetLastError();
@@ -202,7 +225,14 @@ bool v2_expected_reference(uint16_t operation, const generated::Bytes& body, gen
     if (operation == 5) { generated::ack ack; if (!generated::decode(body, ack)) return false; reference = ack.reference; return true; }
     return generated::decode(body, reference);
 }
-bool v2_verify(uint16_t operation, const generated::Bytes& request, const generated::Bytes& response, const sc_native_scope& identity) {
+bool v2_verify(const generated::wire_header_2& header, const generated::Bytes& request, const generated::Bytes& response,
+               const sc_native_scope& identity) {
+    const auto operation = header.operation;
+    if (operation == static_cast<uint16_t>(generated::Operation::prepare)) {
+        generated::Bytes bytes;
+        const auto result = v2::prepare_response(request, bytes);
+        return header.result == static_cast<uint32_t>(result) && response == bytes;
+    }
     if (operation == 6) {
         generated::hello_result hello;
         return generated::decode(response, hello) && v2_same_scope(hello.scope, identity);
@@ -218,35 +248,14 @@ bool v2_verify(uint16_t operation, const generated::Bytes& request, const genera
     return std::equal(reply.actual_instance_id.begin(), reply.actual_instance_id.end(), identity.instance_id) &&
         generated::encode(expected, left) && generated::encode(reply.reference, right) && left == right;
 }
-DWORD v2_exchange_bytes(HANDLE pipe, generated::Bytes& bytes, generated::wire_header_2& header, uint64_t deadline) {
-    auto error = transfer_exact(pipe, true, bytes.data(), static_cast<DWORD>(bytes.size()), nullptr, deadline);
-    if (error != ERROR_SUCCESS) return error;
-    bytes.resize(32);
-    DWORD count = 0;
-    error = transfer(pipe, false, bytes.data(), 1, count, nullptr, remaining(deadline));
-    if (error != ERROR_SUCCESS) return error;
-    if (count != 1) return ERROR_BROKEN_PIPE;
-    const auto frame_deadline = std::min<uint64_t>(deadline, GetTickCount64() + 1000);
-    error = transfer_exact(pipe, false, bytes.data() + 1, 31, nullptr, frame_deadline);
-    if (error != ERROR_SUCCESS) return error;
-    if (!v2::header(bytes, header, true)) return ERROR_INVALID_DATA;
-    bytes.resize(header.payload_length);
-    return transfer_exact(pipe, false, bytes.data(), header.payload_length, nullptr, frame_deadline);
-}
 }
 bool v2_reference(const generated::submission& submission, const generated::Bytes& payload, generated::command_reference& reference) {
-    const auto& input = submission.reference;
-    reference = {input.scope, input.namespace_id, input.command_id, input.command_type, input.payload_revision, {}};
-    const auto end = generated::descriptors + generated::descriptor_count;
-    const auto found = std::find_if(generated::descriptors, end, [&](const auto& v) { return v.id == input.command_type && v.revision == input.payload_revision; });
-    const auto* descriptor = found == end ? nullptr : found;
     generated::NativeRequest value;
-    return descriptor && v2::native_payload(*descriptor, payload, submission, value, generated::Operation::submit) &&
-        v2::fingerprint(submission, value, reference.fingerprint);
+    return v2::prepare(submission, payload, value, reference) == v2::CommandError::none;
 }
 V2Connection::~V2Connection() { close(); }
 void V2Connection::close() {
-    if (pipe_ && CloseHandle(pipe_)) pipe_ = nullptr;
+    socket_ = INVALID_SOCKET;
     if (process_ && CloseHandle(process_)) process_ = nullptr;
 }
 ProbeResult V2Connection::connect(uint32_t pid, uint32_t timeout_ms, const std::array<uint8_t, 16>* expected_instance) {
@@ -254,17 +263,17 @@ ProbeResult V2Connection::connect(uint32_t pid, uint32_t timeout_ms, const std::
     error_ = 0;
     if (!pid || timeout_ms < min_timeout_ms || timeout_ms > max_timeout_ms) return ProbeResult::usage;
     const auto deadline = GetTickCount64() + timeout_ms;
-    Handle process, pipe; Inspection result;
+    Handle process; Inspection result;
     if (!identify_process(pid, nullptr, process, result)) return result.result;
-    const auto error = open_endpoint(pid, deadline, pipe, result);
+    const auto error = test_socket(pid, socket_);
     if (error != ERROR_SUCCESS) { error_ = error; return classify(error); }
-    if (result.server_pid != pid || !live_process(process.value, result)) return ProbeResult::process_mismatch;
-    pipe_ = pipe.value; pipe.value = nullptr; process_ = process.value; process.value = nullptr;
+    if (!live_process(process.value, result)) { close(); return ProbeResult::process_mismatch; }
+    process_ = process.value; process.value = nullptr;
     identity_ = {}; identity_.pid = pid; identity_.process_created = result.verified_process_created;
     generated::Bytes bytes; generated::wire_header_2 header{generated::wire_magic, 2, 6, 0, 0, ++correlation_, 0, 0};
     if (!v2::frame(header, {}, bytes)) { close(); return ProbeResult::invalid_response; }
     generated::wire_header_2 response{};
-    const auto io = v2_exchange_bytes(pipe_, bytes, response, deadline);
+    const auto io = TestStream(socket_).exchange(bytes, response, deadline);
     if (io != ERROR_SUCCESS) { error_ = io; close(); return classify(io); }
     return accept_hello(bytes, response.operation, response.correlation_id, response.result, expected_instance);
 }
@@ -284,16 +293,16 @@ ProbeResult V2Connection::accept_hello(const std::vector<uint8_t>& bytes, uint16
 }
 V2Response V2Connection::exchange(uint16_t operation, const generated::Bytes& body, uint32_t timeout_ms) {
     V2Response result;
-    if (!pipe_ || timeout_ms < min_timeout_ms || timeout_ms > max_timeout_ms) { result.transport = ProbeResult::usage; return result; }
+    if (socket_ == INVALID_SOCKET || timeout_ms < min_timeout_ms || timeout_ms > max_timeout_ms) { result.transport = ProbeResult::usage; return result; }
     generated::Bytes bytes;
     generated::wire_header_2 header{generated::wire_magic, 2, operation, 0, 0, ++correlation_, 0, 0}, response{};
     if (!v2::frame(header, body, bytes)) { result.transport = ProbeResult::usage; return result; }
-    const auto error = v2_exchange_bytes(pipe_, bytes, response, GetTickCount64() + timeout_ms);
+    const auto error = TestStream(socket_).exchange(bytes, response, GetTickCount64() + timeout_ms);
     if (error != ERROR_SUCCESS) { result.win32_error = error; result.transport = classify(error); close(); return result; }
     Inspection state;
     if (!live_process(process_, state)) { result.transport = ProbeResult::process_mismatch; close(); return result; }
     if (response.operation != operation || response.correlation_id != correlation_ || response.result > 4 ||
-        !v2_verify(operation, body, bytes, identity_)) { result.transport = ProbeResult::invalid_response; close(); return result; }
+        !v2_verify(response, body, bytes, identity_)) { result.transport = ProbeResult::invalid_response; close(); return result; }
     result.transport = ProbeResult::ok; result.wire = static_cast<WireResult>(response.result); result.body = std::move(bytes); return result;
 }
 }
@@ -477,7 +486,7 @@ Inspection query_native_client(uint32_t pid, uint32_t timeout, uint16_t selector
     Handle process;
     if (!identify_process(pid, execution.expected.pid ? &execution : nullptr, process, out)) return out;
     const std::array<uint8_t,16> instance = [&] { std::array<uint8_t,16> a{}; std::copy(std::begin(execution.expected.instance_id), std::end(execution.expected.instance_id), a.begin()); return a; }();
-    out.failure_stage = "pipe_open"; out.target_state = "live";
+    out.failure_stage = "test_bridge"; out.target_state = "live";
     out.result = connection.connect(pid, timeout, execution.expected.pid ? &instance : nullptr);
     out.win32_error = connection.win32_error();
     if (out.result != ProbeResult::ok) return out;

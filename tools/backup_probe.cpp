@@ -1,5 +1,5 @@
 #include "sentinel_inspection.h"
-#include "pipe_io.h"
+#include "win_io.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <cstdio>

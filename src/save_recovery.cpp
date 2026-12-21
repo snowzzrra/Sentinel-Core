@@ -88,54 +88,58 @@ struct Payloads {
         const auto& p=*static_cast<Payloads*>(source); std::memcpy(out,p.bytes[i].data()+offset,count); return true;
     }
 };
-bool read_remote_name(engine::Memory& memory, const char* key, std::string& name) {
-    for (size_t n = 0; n < 260; ++n) {
-        char c = 0;
-        if (memory.copy(reinterpret_cast<uintptr_t>(key) + n, &c, 1).reason) return false;
-        if (!c) break;
-        name += c;
-    }
-    if (name.size() == 260) return false;
-    return true;
-}
-bool read_remote_payload(const RecoveryTransport& t, engine::Memory& memory, const std::string& name, bool allow_empty,
-                         uint64_t deadline, storage::TransportFile& file, std::string& bytes, int32_t reported) {
-    const auto size = t.size(t.remote, name.c_str());
-    if (size < 0 || size > 100 * 1024 * 1024 || reported != size) return false;
-    if (!size && !allow_empty) return false;
+bool read_remote_payload(const RecoveryTransport& t, const RemoteEntry& entry, bool allow_empty,
+                         uint64_t deadline, storage::TransportFile& file, std::string& bytes, RemoteFailure& failure) {
+    const auto* key = entry.name.c_str();
+    if (t.exists && !t.exists(t.remote, key)) return failure.fail("remote_missing", key);
+    const auto size = t.size(t.remote, key);
+    if (size < 0) return failure.fail("remote_size_unavailable", key);
+    if (size > 100 * 1024 * 1024) return failure.fail("remote_limit_exceeded", key, 100 * 1024 * 1024, size);
+    if (entry.size != size) return failure.fail("remote_size_mismatch", key, entry.size, size);
+    if (!size && !allow_empty) return failure.fail("remote_empty_payload", key);
     bytes.assign(static_cast<size_t>(size), '\0');
-    if (t.read(t.remote, name.c_str(), bytes.data(), size) != size || t.size(t.remote, name.c_str()) != size)
-        return false;
+    const auto read = t.read(t.remote, key, bytes.data(), size);
+    const auto after = t.size(t.remote, key);
+    if (after != size) return failure.fail("remote_changed_during_read", key, size, after);
+    if (read != size) return failure.fail("remote_short_read", key, size, read);
     file.size = static_cast<uint32_t>(size);
-    if (!digest_payload(memory, reinterpret_cast<uintptr_t>(bytes.data()), file.size, file.sha256, deadline))
-        return false;
-    return true;
-}
-bool capture(const RecoveryTransport& t,const std::string& directory,storage::TransportMetadata& out,Payloads& payloads,bool allow_empty=false) {
-    out.files.clear(); payloads.bytes.clear(); const auto count=t.count(t.remote);
-    if (count<0 || count>100000) return false;
-    const auto prefix=directory+"/"; const auto deadline=GetTickCount64()+10000;
     engine::LocalMemory memory;
-    for (int32_t i=0;i<count;++i) {
-        int32_t reported=0; const auto* key=t.name(t.remote,i,&reported);
-        if (!key || GetTickCount64()>deadline) return false;
-        std::string name;
-        if (!read_remote_name(memory, key, name)) return false;
-        if (!steam_name_equal(std::string_view(name).substr(0,prefix.size()),prefix)) continue;
-        const auto relative=canonical(name.substr(prefix.size()));
-        if (!payload_name(relative) || out.files.size()==4 || std::any_of(out.files.begin(),out.files.end(),[&](const auto& f){return f.name==relative;})) return false;
+    const bool hashed = digest_payload(memory, reinterpret_cast<uintptr_t>(bytes.data()), file.size, file.sha256, deadline);
+    if (GetTickCount64() > deadline) return failure.fail("remote_payload_deadline", key);
+    return hashed || failure.fail("remote_digest_failed", key);
+}
+bool capture(const RecoveryTransport& t, const std::string& directory, storage::TransportMetadata& out,
+             Payloads& payloads, RecoveryResult& result, bool allow_empty = false, bool live = false) {
+    const auto prefix = directory + "/";
+    const auto deadline = GetTickCount64() + 10000;
+    auto& failure = result.inventory;
+    std::vector<RemoteEntry> entries;
+    if (!read_remote_inventory(t, prefix, deadline, live || result.mutated, entries, failure)) return false;
+    std::vector<storage::TransportFile> files;
+    Payloads captured;
+    for (const auto& entry : entries) {
+        failure.index = entry.index;
+        const auto relative = canonical(entry.name.substr(prefix.size()));
+        if (!payload_name(relative)) return failure.fail("remote_unknown_payload", entry.name);
+        if (std::any_of(files.begin(), files.end(), [&](const auto& f) { return f.name == relative; }))
+            return failure.fail("remote_duplicate", entry.name);
         storage::TransportFile file{relative, 0, {}};
         std::string bytes;
-        if (!read_remote_payload(t, memory, name, allow_empty, deadline, file, bytes, reported)) return false;
-        out.files.push_back(file); payloads.bytes.push_back(std::move(bytes));
+        if (!read_remote_payload(t, entry, allow_empty, deadline, file, bytes, failure)) return false;
+        files.push_back(file);
+        captured.bytes.push_back(std::move(bytes));
     }
+    failure.index = -1;
+    out.files = std::move(files);
+    payloads = std::move(captured);
     return true;
 }
 }
 bool snapshot_campaign_files(const RecoveryTransport& transport,const std::string& directory,storage::TransportMetadata& metadata) {
     if (!transport.remote || !transport.read || !transport.size || !transport.count || !transport.name) return false;
     Payloads payloads;
-    return capture(transport,directory,metadata,payloads);
+    RecoveryResult result;
+    return capture(transport, directory, metadata, payloads, result, false, true);
 }
 bool recovery_clear(storage::Namespace& lease,bool* cleared) {
     std::string pending,complete;
@@ -182,7 +186,10 @@ bool recovery_checkpoint_matches(const storage::TransportMetadata& source, const
         return false;
     return true;
 }
-static bool recovery_failure(RecoveryResult& result, const char* reason) { result.reason = reason; return false; }
+static bool recovery_failure(RecoveryResult& result, const char* reason) {
+    result.reason = result.inventory.predicate ? result.inventory.predicate : reason;
+    return false;
+}
 static bool recovery_provider_available(const RecoveryTransport& t) {
     return t.remote && t.owner && t.write && t.read && t.exists && t.size && t.count && t.name;
 }
@@ -271,7 +278,7 @@ static bool recovery_target_unchanged(storage::Namespace& lease, const RecoveryO
     const auto checked=lease.campaign_record(true,check_record);
     if (ab && check_record=="sentinel-checkpoint-ab-v1\n") check_record=ab_plan.text;
     std::string selection_before(previous_selection.size(),'\0');
-    if(!owned.matches() || !capture(t,directory,check,check_bytes) || !equal(check,current) ||
+    if(!owned.matches() || !capture(t,directory,check,check_bytes,result) || !equal(check,current) ||
         (checked.ok()!=r.ok()) || check_record!=current_record || t.exists(t.remote,selection_key.c_str())!=had_selection ||
         (had_selection && (t.size(t.remote,selection_key.c_str())!=static_cast<int32_t>(previous_selection.size()) ||
             t.read(t.remote,selection_key.c_str(),selection_before.data(),static_cast<int32_t>(selection_before.size()))!=static_cast<int32_t>(selection_before.size()) ||
@@ -287,7 +294,7 @@ static bool write_recovery_payloads(const RecoveryOwnership& owned, const storag
         result.mutated=true;
         if(!t.write(t.remote,key.c_str(),replacement.bytes[i].data(),static_cast<int32_t>(replacement.bytes[i].size()))) return recovery_failure(result, "recovery_native_write_failed");
     }
-    if(!owned.matches() || !capture(t,directory,check,check_bytes) || !equal(expected_after,check)) return recovery_failure(result, "recovery_target_verification_failed");
+    if(!owned.matches() || !capture(t,directory,check,check_bytes,result) || !equal(expected_after,check)) return recovery_failure(result, "recovery_target_verification_failed");
     return true;
 }
 static bool write_recovery_selection(const RecoveryOwnership& owned, const std::string& id, const std::string& selection_key, RecoveryResult& result) {
@@ -346,7 +353,7 @@ static bool inspect_recovery_target(const storage::Descriptor& descriptor, stora
     auto& current = state.current; auto& expected_after = state.expected_after; auto& before = state.before;
     auto& current_record = state.record; auto& r = state.status; auto& ab_plan = state.plan; auto& ab = state.ab;
     current = source; expected_after = source;
-    if(!capture(t,directory,current,before)) return recovery_failure(result, "recovery_target_inventory_unavailable_or_unknown");
+    if (!capture(t,directory,current,before,result)) return recovery_failure(result, result.inventory.predicate);
     r=lease.campaign_record(true,current_record);
     if (!read_recovery_checkpoint(lease, descriptor, r, current_record, ab, ab_plan, result)) return false;
     Checkpoint target;
@@ -503,8 +510,7 @@ struct CheckpointRestore {
     Payloads before;
     std::unique_ptr<storage::TransportArchive> source_archive, quarantine_archive;
     bool refuse(const char* why) {
-        result.reason = why;
-        return false;
+        return recovery_failure(result, why);
     }
     bool owned() {
         std::string bytes(ownership.size(),'\0');
@@ -553,8 +559,12 @@ struct CheckpointRestore {
         if (!GetProcessTimes(GetCurrentProcess(), &created, &exit, &kernel, &cpu))
             return refuse("recovery_process_identity_failed");
         current.process_created = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-        if (!lease.campaign_record(true, current.checkpoint).ok() || !capture(t, directory, current, before, true))
-            return refuse("recovery_target_inventory_unavailable_or_unknown");
+        const auto record = lease.campaign_record(true, current.checkpoint);
+        if (!record.ok()) {
+            result.inventory.io(record, "campaign.checkpoint");
+            return refuse(result.inventory.predicate);
+        }
+        if (!capture(t, directory, current, before, result, true)) return refuse(result.inventory.predicate);
         return true;
     }
     bool preserve(std::string& basename) {
@@ -586,7 +596,7 @@ struct CheckpointRestore {
         storage::Backup copy;
         if (!lease.backup_transport(current,Payloads::read,&before,copy).ok()) return refuse("checkpoint_migration_archive_failed");
         storage::TransportMetadata check=current; Payloads checked;
-        if (!owned() || !capture(t,directory,check,checked,true) || !equal(current,check)) return refuse("recovery_concurrent_target_change");
+        if (!owned() || !capture(t,directory,check,checked,result,true) || !equal(current,check)) return refuse("recovery_concurrent_target_change");
         if (!commit_migration(copy)) return false;
         lease.prune_checkpoints();
         result.complete = true;
@@ -679,7 +689,7 @@ struct CheckpointRestore {
             "\nselection_hex=" + hex(prior_selection) + "\naction=" + action + "\ndiscard=" + discard + "\n");
         storage::TransportMetadata check = current;
         Payloads checked;
-        if (!owned() || !capture(t, directory, check, checked, true) || !equal(current, check))
+        if (!owned() || !capture(t, directory, check, checked, result, true) || !equal(current, check))
             return refuse("recovery_concurrent_target_change");
         if (!selection_unchanged()) return refuse("recovery_selection_changed");
         if (!lease.publish_recovery_record(false, journal, true).ok()) return refuse("recovery_journal_failed");
@@ -745,7 +755,7 @@ struct CheckpointRestore {
         const auto& source = source_archive->metadata();
         storage::TransportMetadata check = source;
         Payloads checked;
-        if (!owned() || !capture(t, directory, check, checked) || !equal(expected, check))
+        if (!owned() || !capture(t, directory, check, checked, result) || !equal(expected, check))
             return refuse("recovery_target_verification_failed");
         if (!t.write(t.remote, selection_key.c_str(), selection.data(), static_cast<int32_t>(selection.size())))
             return refuse("recovery_selection_failed");
@@ -821,11 +831,14 @@ bool Session::recover_startup(const RecoveryTransport& transport) {
             btrace.record(BStage::checkpoint_recovery,BStatus::refused,"recovery_resume_refused"); return false;
         }
     }
+    const auto& failure = result.inventory;
     btrace.record(BStage::resume,result.complete?BStatus::succeeded:BStatus::refused,result.reason,0,
         {{"classification",result.state},{"mutated",result.mutated},{"complete",result.complete},{"quarantined",!result.quarantine.empty()},
-         {"preserved_auxiliaries",result.preserved_auxiliaries},{"record_cleared",result.record_cleared}});
+         {"preserved_auxiliaries",result.preserved_auxiliaries},{"record_cleared",result.record_cleared},
+         {"file_count",failure.count},{"file_index",failure.index},{"win32_error",failure.win32_error},{"expected_size",failure.expected},{"actual_size",failure.actual}},0,{},failure.file);
     btrace.record(BStage::checkpoint_recovery,result.complete?BStatus::succeeded:BStatus::refused,result.reason,0,
-        {{"classification",result.state},{"mutated",result.mutated},{"complete",result.complete},{"quarantined",!result.quarantine.empty()}});
+        {{"classification",result.state},{"mutated",result.mutated},{"complete",result.complete},{"quarantined",!result.quarantine.empty()},
+         {"file_count",failure.count},{"file_index",failure.index},{"win32_error",failure.win32_error},{"expected_size",failure.expected},{"actual_size",failure.actual}},0,{},failure.file);
     if(!result.complete) { fail(SessionFault::native_campaign); return false; }
     recovery_descriptor_.campaign.intent=storage::CampaignIntent::none;
     return true;

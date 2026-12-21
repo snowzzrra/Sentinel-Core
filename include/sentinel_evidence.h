@@ -40,6 +40,27 @@ typedef struct sc_progression_result {
     uint32_t meat_hook;
     uint8_t mastery_proof[13];
 } sc_progression_result;
+enum { SC_UNLOCKABLE_COUNT = 32 };
+typedef struct sc_unlockables_request {
+    sc_diagnostic_request execution;
+    char namespace_id[65];
+    uint32_t kind;
+} sc_unlockables_request;
+typedef struct sc_unlockable_record {
+    char unlockable[80];
+    uint8_t validity;
+    uint32_t numUnlockableRules;
+    char rule_0_statname[80];
+    int32_t rule_0_statCount, rule_0_statDuration;
+    uint8_t rule_0_satisfied, unlockableIsUnlocked;
+} sc_unlockable_record;
+typedef struct sc_unlockables_result {
+    sc_diagnostic_result execution;
+    sc_evidence_scope before_scope, after_scope;
+    uint64_t checkpoint_revision, death_sequence;
+    uint8_t death_sequence_valid;
+    sc_unlockable_record records[SC_UNLOCKABLE_COUNT];
+} sc_unlockables_result;
 typedef struct sc_mission_access_request {
     sc_diagnostic_request execution;
     char namespace_id[65];

@@ -7,7 +7,11 @@ namespace sentinel {
 // only core's serialized explicit lifecycle calls start/stop; no dllmain work
 DWORD start_inspection();
 DWORD stop_inspection();
-bool process_v2(const generated::wire_header_2&, const generated::Bytes&, generated::Bytes&);
+HANDLE start_observer(HANDLE stop);
+namespace v2 { class Stream; }
+enum class PeerAuth { none, verified };
+void serve_v2_client(v2::Stream&, PeerAuth);
+bool process_v2(PeerAuth, const generated::wire_header_2&, const generated::Bytes&, generated::Bytes&);
 Snapshot current_snapshot();
 sc_engine_snapshot current_engine_snapshot();
 void publish_engine(const sc_engine_snapshot& snapshot);

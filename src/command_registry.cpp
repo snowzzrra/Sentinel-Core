@@ -1,5 +1,6 @@
 #include "command_registry.h"
 #include "native_runtime.h"
+#include "unlockables.h"
 #include "commands_native.h"
 #include "save_native_hooks.h"
 #include "campaign_menu_native.h"
@@ -26,6 +27,9 @@ uint32_t admit_points(const Request& request, const LiveState& live) {
 uint32_t admit_progression(const Request& request, const LiveState& live) {
     if (const auto why = save_scope(std::get<sc_progression_request>(request).namespace_id, live)) return why;
     return inventory::available() ? SC_NATIVE_NONE : SC_NATIVE_BINDING_FAILED;
+}
+uint32_t admit_unlockables(const Request& request, const LiveState& live) {
+    return save_scope(std::get<sc_unlockables_request>(request).namespace_id, live);
 }
 uint32_t admit_currencies(const Request& request, const LiveState& live) {
     if (const auto why = save_scope(std::get<sc_currency_request>(request).namespace_id, live)) return why;
@@ -86,6 +90,9 @@ void execute_progression(const Request&, Result& result, ExecutionContext& conte
     auto& out = std::get<sc_progression_result>(result);
     out.before_scope = out.after_scope = context.evidence_scope;
     inventory::read_progression(context.player, out);
+}
+void execute_unlockables(const Request&, Result& result, ExecutionContext& context) {
+    unlockables::observe(context.player, context.evidence_scope, std::get<sc_unlockables_result>(result));
 }
 void execute_mission_access(const Request& request, Result& result, ExecutionContext&) {
     result = campaign_menu::observe_access(std::get<sc_mission_access_request>(request));
@@ -216,6 +223,7 @@ template<> Handler make_handler<Id::support_dump>() { return {Id::support_dump, 
 template<> Handler make_handler<Id::currencies>() { return {Id::currencies, admit_currencies, execute_currencies, currency_evidence}; }
 template<> Handler make_handler<Id::progression>() { return {Id::progression, admit_progression, execute_progression, observation}; }
 template<> Handler make_handler<Id::mission_access>() { return {Id::mission_access, admit_process, execute_mission_access, observation}; }
+template<> Handler make_handler<Id::read_unlockables>() { return {Id::read_unlockables, admit_unlockables, execute_unlockables, observation}; }
 struct Factory {
     template<Id id> Handler entry() const { return make_handler<id>(); }
 };

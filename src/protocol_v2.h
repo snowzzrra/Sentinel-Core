@@ -10,6 +10,8 @@ bool split_submission(const Bytes&, submission&, Bytes&);
 bool split_read(const Bytes&, read_envelope&, Bytes&);
 bool native_payload(const Descriptor&, const Bytes&, const submission&, NativeRequest&, Operation);
 bool fingerprint(const submission&, const NativeRequest&, std::array<uint8_t, 32>&);
+CommandError prepare(const submission&, const Bytes&, NativeRequest&, command_reference&);
+WireResult prepare_response(const Bytes&, Bytes&);
 bool encode_native_result(const NativeResult&, Bytes&);
 bool frame(const wire_header_2&, const Bytes&, Bytes&);
 bool header(const Bytes&, wire_header_2&, bool response);

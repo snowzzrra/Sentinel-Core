@@ -1,5 +1,8 @@
 #include "engine/builds/build_descriptor.h"
 #include "ap_controls_native.h"
+#include "commands_native.h"
+#include "native_runtime.h"
+#include <cwchar>
 #include "player_strings_generated.h"
 #include "local_controls.h"
 #include "native_target.h"
@@ -54,6 +57,7 @@ uintptr_t input_object = 0;
 uintptr_t console_object = 0;
 uintptr_t menu_pointer = 0;
 std::atomic<bool> enabled{false};
+std::atomic<int> refill_key{0};
 std::atomic<uintptr_t> visible_popup{0};
 std::atomic<uintptr_t> editing_chat{0};
 thread_local uintptr_t building_popup = 0;
@@ -455,6 +459,33 @@ bool install(const engine::Binding& binding, HANDLE stop_event) {
     enabled.store(true, std::memory_order_release);
     return true;
 }
+void set_refill_key(int vk) {
+    refill_key.store(vk, std::memory_order_relaxed);
+}
+
+bool refill_request(KeyLatch& latch, int vk, bool down, uint64_t now, bool allowed, sc_command_request& request) {
+    return latch.press(vk, down, now, allowed) && sentinel::commands::parse("condump AP_REFILL_REQUEST.txt", request);
+}
+
+void poll_refill(uintptr_t player, uint64_t stamp) {
+    static KeyLatch latch;
+    if (!enabled.load(std::memory_order_acquire)) return;
+    const int vk = refill_key.load(std::memory_order_relaxed);
+    const bool down = vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
+    DWORD foreground = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
+    const bool allowed = player && foreground == GetCurrentProcessId() &&
+        sentinel::commands::available() && native::gameplay_admitted();
+    sc_command_request request{};
+    if (!refill_request(latch, vk, down, GetTickCount64(), allowed, request)) return;
+    const auto& id = save::session().namespace_id();
+    if (id.size() != 64) return;
+    std::memcpy(request.namespace_id, id.c_str(), 65);
+    if (!sentinel::commands::admitted(request) || stamp != native::observation_stamp()) return;
+    auto result = sentinel::commands::initial(request);
+    sentinel::commands::execute_native(request, result, player);
+}
+
 void stop() { enabled.store(false, std::memory_order_release); }
 bool input_inhibited() noexcept {
     if (visible_popup.load(std::memory_order_acquire) || editing_chat.load(std::memory_order_acquire)) return true;
