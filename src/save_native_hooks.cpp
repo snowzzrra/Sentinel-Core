@@ -717,7 +717,7 @@ void configure_prelaunch() {
     const auto event = session().installation.begin(SC_INSTALL_PRELAUNCH);
     storage::Result result;
     try {
-        if (startup_gate.arm(3000)) result = prelaunch::prepare_tcp();
+        if (startup_gate.arm(10000)) result = prelaunch::prepare_tcp();
         else result = {storage::Outcome::io_error, GetLastError()};
     } catch (...) { result = {storage::Outcome::io_error, ERROR_UNHANDLED_EXCEPTION}; }
     session().installation.finish(event, result.ok() ? SC_NATIVE_NONE : SC_NATIVE_BINDING_FAILED,

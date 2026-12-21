@@ -54,7 +54,7 @@ struct Child {
     }
     void shutdown() {
         CHECK(SetEvent(stop.value));
-        CHECK(WaitForSingleObject(process.value, 6000) == WAIT_OBJECT_0);
+        CHECK(WaitForSingleObject(process.value, 16000) == WAIT_OBJECT_0);
         DWORD code = 1;
         CHECK(GetExitCodeProcess(process.value, &code) && code == 0);
     }
@@ -515,7 +515,7 @@ int host(const wchar_t* event, std::wstring_view expected) {
     if (expected == L"disabled") inactive(false);
     else if (expected == L"invalid") inactive(true);
     else if (expected == L"refused") {
-        const auto end = GetTickCount64() + 5000;
+        const auto end = GetTickCount64() + 15000;
         while (admission().state == SC_SAVE_SESSION_DISABLED && GetTickCount64() < end) Sleep(10);
         const auto s = admission();
         CHECK(s.state == SC_SAVE_SESSION_REJECTED && !s.namespace_id[0] && !s.flags && !s.prepared_routes);
