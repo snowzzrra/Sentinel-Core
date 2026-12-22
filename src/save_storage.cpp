@@ -70,8 +70,11 @@ struct ReadHandles {
     ~ReadHandles() { for (HANDLE value : values) CloseHandle(value); }
 };
 
+bool running_on_wine() {
+    return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+}
 bool wine_mount_point(HANDLE handle) {
-    if (!GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return false;
+    if (!running_on_wine()) return false;
     FILE_ATTRIBUTE_TAG_INFO info{};
     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info)) ||
         !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || info.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
@@ -836,8 +839,11 @@ Result rename_durable_record(HANDLE file, const std::wstring& path) {
     const auto rename = reinterpret_cast<Rename>(GetProcAddress(module, "NtSetInformationFile"));
     const auto error = reinterpret_cast<Error>(GetProcAddress(module, "RtlNtStatusToDosError"));
     if (!rename || !error) return io_error(ERROR_PROC_NOT_FOUND);
-    const auto name = path.substr(path.find_last_of(L'\\') + 1);
-    alignas(FILE_RENAME_INFO) std::array<unsigned char, sizeof(FILE_RENAME_INFO) + path_limit * sizeof(wchar_t)> buffer{};
+    // wine only renames to a full native path
+    const auto name = running_on_wine() ? L"\\??\\" + path : path.substr(path.find_last_of(L'\\') + 1);
+    constexpr size_t name_limit = path_limit + 64;
+    if (name.size() > name_limit) return {Outcome::limit_exceeded, ERROR_FILENAME_EXCED_RANGE};
+    alignas(FILE_RENAME_INFO) std::array<unsigned char, sizeof(FILE_RENAME_INFO) + name_limit * sizeof(wchar_t)> buffer{};
     auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
     info->ReplaceIfExists = TRUE;
     info->FileNameLength = static_cast<DWORD>(name.size() * sizeof(wchar_t));
