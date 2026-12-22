@@ -502,7 +502,7 @@ struct CheckpointRestore {
     RecoveryResult result;
     uint64_t user = 0;
     std::string id, directory, contract, marker, ownership, selection_key, selection, prior_selection;
-    bool had_selection = false, resuming = false, journal_selection_present = false;
+    bool had_selection = false, resuming = false, journal_selection_present = false, native_missing = false;
     std::string journal, complete, source_name, quarantine_name, action, discard, journal_selection;
     storage::Result pending, finished;
     storage::CheckpointPlan plan;
@@ -529,7 +529,22 @@ struct CheckpointRestore {
         ownership = "sentinel-native-session-v1\nnamespace_id=" + id + "\nseed_hex=" + hex(identity.seed) +
                     "\nteam=" + std::to_string(*identity.team) + "\nslot=" + std::to_string(*identity.slot) +
                     "\ngeneration_fingerprint=" + identity.generation_fingerprint + "\nprovenance=synthetic-fixture\n";
-        if (!owned()) return refuse("recovery_native_marker_or_user_mismatch");
+        if (owned()) return true;
+        native_missing = user && native_folder_empty();
+        return native_missing || refuse("recovery_native_marker_or_user_mismatch");
+    }
+    bool native_folder_empty() {
+        std::vector<RemoteEntry> entries;
+        return !t.exists(t.remote, marker.c_str()) &&
+               read_remote_inventory(t, lease.metadata().native_root + "/", GetTickCount64() + 10000, false, entries,
+                                     result.inventory) && entries.empty();
+    }
+    bool restore_marker() {
+        if (!native_missing) return true;
+        if (!plan.committed || !native_folder_empty()) return refuse("recovery_native_marker_or_user_mismatch");
+        result.mutated = true;
+        if (!t.write(t.remote, marker.c_str(), ownership.data(), static_cast<int32_t>(ownership.size())) || !owned())
+            return refuse("recovery_native_marker_write_failed");
         return true;
     }
     bool read_selection() {
@@ -587,6 +602,7 @@ struct CheckpointRestore {
         return true;
     }
     bool migrate_legacy() {
+        if (native_missing) return refuse("recovery_native_marker_or_user_mismatch");
         Checkpoint legacy;
         if (!checkpoint(plan.text,contract,directory,legacy) || !matches(legacy,current)) {
             std::string quarantine; if (!preserve(quarantine)) return refuse("recovery_preservation_failed");
@@ -658,7 +674,7 @@ struct CheckpointRestore {
             return refuse("recovery_no_confirmed_predecessor");
         }
         if (!open_source()) return refuse("recovery_archive_verification_failed");
-        return true;
+        return restore_marker();
     }
     bool choose_action() {
         if (!plan.committed && !same_checkpoint(current,source_archive->metadata())) {
@@ -703,7 +719,7 @@ struct CheckpointRestore {
             result.reason = "checkpoint_verified";
             return false;
         }
-        if (!same_checkpoint(current,source_archive->metadata()) && !plan.interrupted_write && plan.committed) {
+        if (!current.files.empty() && !same_checkpoint(current,source_archive->metadata()) && !plan.interrupted_write && plan.committed) {
             std::string name; if (!preserve(name)) return refuse("recovery_preservation_failed");
             return refuse("recovery_external_payload_change");
         }
