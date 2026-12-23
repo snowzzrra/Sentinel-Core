@@ -393,7 +393,7 @@ generated::wire_header_2 read_frame(SOCKET fd, generated::Bytes& body, bool resp
 void expect_closed(SOCKET fd) {
     char byte = 0;
     const auto n = recv(fd, &byte, 1, 0);
-    CHECK(n == 0 || (n == SOCKET_ERROR && WSAGetLastError() == WSAECONNRESET));
+    CHECK(n == 0 || (n == SOCKET_ERROR && closed_by_peer(WSAGetLastError())));
 }
 }
 #else

@@ -162,7 +162,7 @@ void v2_partial_deadline(Host& host, bool header_only = false) {
             return;
         }
         if (send(fd, "x", 1, 0) == SOCKET_ERROR) {
-            CHECK(WSAGetLastError() == WSAECONNRESET);
+            CHECK(test_tcp::closed_by_peer(WSAGetLastError()));
             host.bridge.attach(host.child.process.value);
             return;
         }
