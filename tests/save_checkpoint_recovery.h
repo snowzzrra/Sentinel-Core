@@ -388,9 +388,12 @@ void protocol_unproven_payloads(Fixture& fixture) {
     CHECK(reopen(value, lease).ok());
     NativeDisk disk{fs::path(root) / "provider", {}};
     disk.write(lease->metadata().native_root + "/GAME-AUTOSAVE0/game.details", "external bytes without an intent");
-    const auto refused = sentinel::save::recover_checkpoint(*lease, value, disk.transport());
-    CHECK(!refused.complete && !refused.mutated &&
-          std::string_view(refused.reason) == "recovery_external_payload_change" && !refused.quarantine.empty());
+    const auto restored = sentinel::save::recover_checkpoint(*lease, value, disk.transport());
+    CHECK(restored.complete && restored.mutated && restored.external_payload_change && !restored.quarantine.empty());
+    CHECK(read((disk.path / (lease->metadata().native_root + "/GAME-AUTOSAVE0/game.details")).wstring()) == confirmed_bytes[0]);
+    CHECK(read(restored.quarantine + L"\\payload-0.bin") == "external bytes without an intent");
+    const auto settled = sentinel::save::recover_checkpoint(*lease, value, disk.transport());
+    CHECK(settled.complete && !settled.mutated && std::string_view(settled.reason) == "checkpoint_verified");
     CHECK(lease->discard_checkpoint('A').ok());
     const auto first = sentinel::save::recover_checkpoint(*lease, value, disk.transport());
     CHECK(!first.complete && !first.mutated && std::string_view(first.reason) == "recovery_no_confirmed_predecessor" &&

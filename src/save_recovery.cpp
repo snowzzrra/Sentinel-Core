@@ -582,15 +582,22 @@ struct CheckpointRestore {
         if (!capture(t, directory, current, before, result, true)) return refuse(result.inventory.predicate);
         return true;
     }
+    bool open_quarantine(const std::wstring& leaf) {
+        if (!lease.reopen_transport(leaf, quarantine_archive).ok()) return false;
+        const auto& saved = quarantine_archive->metadata();
+        return saved.quarantine && saved.steam_user == user && saved.provider == recovery_provider &&
+               saved.contract == contract && saved.directory == directory;
+    }
     bool preserve(std::string& basename) {
         if (current.files.empty()) { storage::Backup local; return lease.backup_offline(local).ok(); }
         auto evidence=current; evidence.quarantine=true; evidence.operation_id=0;
         storage::Backup copy;
         if (!lease.backup_transport(evidence,Payloads::read,&before,copy).ok()) return false;
-        result.quarantine=copy.path; const auto leaf=copy.path.substr(copy.path.find_last_of(L"\\/")+1);
-        for (const auto c:leaf) basename+=static_cast<char>(c);
-        std::unique_ptr<storage::TransportArchive> verified;
-        return lease.reopen_transport(leaf,verified).ok() && equal(current,verified->metadata());
+        const auto leaf = copy.path.substr(copy.path.find_last_of(L"\\/") + 1);
+        if (!open_quarantine(leaf) || !equal(current, quarantine_archive->metadata())) return false;
+        result.quarantine = copy.path;
+        for (const auto c : leaf) basename += static_cast<char>(c);
+        return true;
     }
     bool commit_migration(const storage::Backup& copy) {
         storage::CheckpointWrite write;
@@ -698,17 +705,33 @@ struct CheckpointRestore {
             return false;
         return true;
     }
+    bool target_unchanged() {
+        storage::TransportMetadata check = current;
+        Payloads checked;
+        if (!owned() || !capture(t, directory, check, checked, result, true) || !equal(current, check))
+            return refuse("recovery_concurrent_target_change");
+        return selection_unchanged() || refuse("recovery_selection_changed");
+    }
     bool publish_journal() {
         journal = sign_journal(
             "sentinel-checkpoint-recovery-v1\nnamespace=" + id + "\nsource=" + source_name +
             "\nquarantine=" + quarantine_name + "\nselection_present=" + (had_selection ? "1" : "0") +
             "\nselection_hex=" + hex(prior_selection) + "\naction=" + action + "\ndiscard=" + discard + "\n");
-        storage::TransportMetadata check = current;
-        Payloads checked;
-        if (!owned() || !capture(t, directory, check, checked, result, true) || !equal(current, check))
-            return refuse("recovery_concurrent_target_change");
-        if (!selection_unchanged()) return refuse("recovery_selection_changed");
+        if (!target_unchanged()) return false;
         if (!lease.publish_recovery_record(false, journal, true).ok()) return refuse("recovery_journal_failed");
+        return true;
+    }
+    bool external_change(const storage::TransportMetadata& original) const {
+        return plan.committed && !plan.interrupted_write && !original.files.empty() &&
+               !same_checkpoint(original, source_archive->metadata());
+    }
+    bool allow_external_rollback() {
+        if (had_selection && prior_selection != selection) return refuse("recovery_selection_changed");
+        Checkpoint saved;
+        const auto& source = source_archive->metadata();
+        if (source.checkpoint != plan.text || !recovery_checkpoint_matches(source, contract, directory, saved))
+            return refuse("recovery_archive_verification_failed");
+        result.external_payload_change = true;
         return true;
     }
     bool prepare_recovery() {
@@ -719,23 +742,24 @@ struct CheckpointRestore {
             result.reason = "checkpoint_verified";
             return false;
         }
-        if (!current.files.empty() && !same_checkpoint(current,source_archive->metadata()) && !plan.interrupted_write && plan.committed) {
-            std::string name; if (!preserve(name)) return refuse("recovery_preservation_failed");
-            return refuse("recovery_external_payload_change");
-        }
+        const bool external = external_change(current);
+        const bool confirmed = plan.state == storage::CheckpointState::confirmed;
+        if (external && confirmed && !allow_external_rollback()) return false;
         if (!preserve(quarantine_name)) return refuse("recovery_preservation_failed");
+        if (external && !confirmed) return refuse("recovery_external_payload_change");
         return publish_journal();
     }
-    bool validate_archives() {
-        if (!quarantine_name.empty() &&
-            (!lease.reopen_transport(std::wstring(quarantine_name.begin(), quarantine_name.end()), quarantine_archive)
-                  .ok() ||
-             !quarantine_archive->metadata().quarantine || quarantine_archive->metadata().steam_user != user ||
-             quarantine_archive->metadata().contract != contract))
-            return refuse("recovery_preservation_verification_failed");
-        if (resuming && !known_target(current, before, *source_archive, quarantine_archive.get()))
+    bool resume_recovery() {
+        if (!quarantine_name.empty()) {
+            const std::wstring leaf(quarantine_name.begin(), quarantine_name.end());
+            if (!open_quarantine(leaf)) return refuse("recovery_preservation_verification_failed");
+            result.quarantine = descriptor.root + L"\\" + leaf;
+            result.external_payload_change = action == "rollback" && discard == "none" &&
+                plan.state == storage::CheckpointState::confirmed && external_change(quarantine_archive->metadata());
+        }
+        if (!known_target(current, before, *source_archive, quarantine_archive.get()))
             return refuse("recovery_concurrent_target_change");
-        return true;
+        return target_unchanged();
     }
     bool expected_files() {
         const auto& source = source_archive->metadata();
@@ -773,6 +797,7 @@ struct CheckpointRestore {
         Payloads checked;
         if (!owned() || !capture(t, directory, check, checked, result) || !equal(expected, check))
             return refuse("recovery_target_verification_failed");
+        if (!selection_unchanged()) return refuse("recovery_selection_changed");
         if (!t.write(t.remote, selection_key.c_str(), selection.data(), static_cast<int32_t>(selection.size())))
             return refuse("recovery_selection_failed");
         std::string selection_check(selection.size(), '\0');
@@ -809,8 +834,10 @@ struct CheckpointRestore {
             return result;
         }
         if (!read_journal() || !choose_source()) return result;
-        if (!resuming && (!choose_action() || !prepare_recovery())) return result;
-        if (!validate_archives() || !expected_files() || !restore_files() || !verify_target()) return result;
+        if (!resuming && !choose_action()) return result;
+        if (!expected_files()) return result;
+        const bool ready = resuming ? resume_recovery() : prepare_recovery();
+        if (!ready || !restore_files() || !verify_target()) return result;
         finish_transaction();
         return result;
     }
@@ -850,10 +877,12 @@ bool Session::recover_startup(const RecoveryTransport& transport) {
     const auto& failure = result.inventory;
     btrace.record(BStage::resume,result.complete?BStatus::succeeded:BStatus::refused,result.reason,0,
         {{"classification",result.state},{"mutated",result.mutated},{"complete",result.complete},{"quarantined",!result.quarantine.empty()},
+         {"external_payload_change",result.external_payload_change},
          {"preserved_auxiliaries",result.preserved_auxiliaries},{"record_cleared",result.record_cleared},
          {"file_count",failure.count},{"file_index",failure.index},{"win32_error",failure.win32_error},{"expected_size",failure.expected},{"actual_size",failure.actual}},0,{},failure.file);
     btrace.record(BStage::checkpoint_recovery,result.complete?BStatus::succeeded:BStatus::refused,result.reason,0,
         {{"classification",result.state},{"mutated",result.mutated},{"complete",result.complete},{"quarantined",!result.quarantine.empty()},
+         {"external_payload_change",result.external_payload_change},
          {"file_count",failure.count},{"file_index",failure.index},{"win32_error",failure.win32_error},{"expected_size",failure.expected},{"actual_size",failure.actual}},0,{},failure.file);
     if(!result.complete) { fail(SessionFault::native_campaign); return false; }
     recovery_descriptor_.campaign.intent=storage::CampaignIntent::none;
