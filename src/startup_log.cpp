@@ -1,4 +1,5 @@
 #include "startup_log.h"
+#include "inspection_tcp.h"
 #include "save_session.h"
 #include "save_startup_gate.h"
 #include "prelaunch.h"
@@ -302,13 +303,10 @@ std::string event(const sc_install_event& e) {
         ",\"minhook_status\":" + std::to_string(e.minhook_status) + ",\"read_reason\":" + std::to_string(e.read_reason) +
         ",\"expected_bytes\":\"" + expected + "\",\"actual_bytes\":\"" + actual + "\"}";
 }
-void open(const Snapshot& core) {
+void open(const Snapshot& core, const std::wstring& base) {
     opened = true;
-    wchar_t root[32761]{};
-    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA",root,32761);
-    if (!size || size >= 32761) return;
-    std::wstring directory(root);
-    directory += L"\\SentinelCore";
+    if (base.empty()) return;
+    std::wstring directory = base + L"\\SentinelCore";
     if (!CreateDirectoryW(directory.c_str(),nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return;
     directory += L"\\diagnostics";
     if (!CreateDirectoryW(directory.c_str(),nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return;
@@ -407,7 +405,10 @@ static bool publish_snapshot(const std::string& line, const std::string& facts, 
     }
     return false;
 }
-static std::string tcp_startup() {
+static std::string tcp_startup(const tcp::Discovery* client) {
+    if (client && client->prelaunch && client->check)
+        return "\"client_discovery\":{\"check\":" + quoted(client->check) +
+               ",\"win32_error\":" + std::to_string(client->error) + "},";
     using State = save::StartupGate::State;
     if (!save::startup_gate.tcp()) return {};
     const char* reason = "failed";
@@ -422,7 +423,7 @@ static std::string tcp_startup() {
     }
     return "\"tcp_startup\":" + quoted(reason) + ",";
 }
-static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
+static void record_snapshot(const Snapshot& core, uint32_t engine_reason, const tcp::Discovery* client) {
     const auto use_snapshot = special::use_history();
     const auto use_json = special_use_history(use_snapshot);
     const auto install = save::session().installation.inspect();
@@ -478,7 +479,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         runtime_history += quoted(line.c_str());
     }
     runtime_history += ']';
-    const auto common = tcp_startup() + "\"runtime_diagnostics\":" + runtime_history + ",\"engine_reason\":" + std::to_string(engine_reason) + ",\"installation\":{\"phase\":" + std::to_string(install.phase) +
+    const auto common = tcp_startup(client) + "\"runtime_diagnostics\":" + runtime_history + ",\"engine_reason\":" + std::to_string(engine_reason) + ",\"installation\":{\"phase\":" + std::to_string(install.phase) +
         ",\"sequence\":" + std::to_string(install.sequence) + ",\"startup_observation\":" + std::to_string(install.startup_observation) +
         ",\"last_completed_stage\":" + std::to_string(install.last_completed_stage) + ",\"validated\":" + std::to_string(install.validated) +
         ",\"created\":" + std::to_string(install.created) + ",\"enabled\":" + std::to_string(install.enabled) +
@@ -515,7 +516,7 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         const auto change = common + trace_changes(runtime) + trace_changes(input) + trace_changes(hud) +
             special_use_history(uses);
         if (sequence == latest_map_sequence && change == last_change) return;
-        const auto& control = prelaunch::tcp_control().hash;
+        const auto& control = client ? client->control_hash : prelaunch::tcp_control().hash;
         const auto line = "{\"schema\":\"sentinel-startup-v1\",\"control_sha256\":\"" + control + "\",\"pid\":" + std::to_string(core.pid) +
             ",\"process_created\":\"" + std::to_string(core.process_created) + "\",\"build_id\":\"" + core.core.build_id +
             "\",\"at_ms\":" + std::to_string(GetTickCount64()) + ",\"diagnostic_storage\":{\"history_records\":"+
@@ -528,12 +529,22 @@ static void record_snapshot(const Snapshot& core, uint32_t engine_reason) {
         }
     }
 }
-void record(const Snapshot& core, uint32_t engine_reason) noexcept {
+void close() noexcept {
+    AcquireSRWLockExclusive(&guard);
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    file = INVALID_HANDLE_VALUE;
+    opened = false;
+    latest_path.clear();
+    last.clear();
+    last_change.clear();
+    ReleaseSRWLockExclusive(&guard);
+}
+void record(const Snapshot& core, uint32_t engine_reason, const tcp::Discovery* client) noexcept {
     AcquireSRWLockExclusive(&guard);
     try {
-        if (!opened) open(core);
+        if (!opened && client) open(core, client->base);
         if (!latest_path.empty()) {
-            record_snapshot(core, engine_reason);
+            record_snapshot(core, engine_reason, client);
         }
     } catch (...) { /* Diagnostics never change admission or inspection availability. */ }
     ReleaseSRWLockExclusive(&guard);

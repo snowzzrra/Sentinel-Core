@@ -155,6 +155,11 @@ Result read_control_text(const wchar_t* filename, std::string& text) {
 }
 
 Result read_local_text(const wchar_t* filename, std::string& text, uint32_t limit, bool (*verify)(void*)) {
+    return read_checked_text(filename, text, limit, verify);
+}
+
+Result read_checked_text(const wchar_t* filename, std::string& text, uint32_t limit,
+                         const std::function<bool(void*)>& verify) {
     ReadHandles handles;
     BY_HANDLE_FILE_INFORMATION info{};
     const auto result = pin_read_path(filename, false, FILE_SHARE_READ, handles, info);

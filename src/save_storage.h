@@ -1,6 +1,7 @@
 // Copyright (c) 2026 snowzzrra. MIT; see ../LICENSE.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -127,6 +128,8 @@ Result parse_descriptor(std::string_view text, Descriptor& descriptor);
 Result read_descriptor_file(const wchar_t* filename, Descriptor& descriptor);
 Result read_control_text(const wchar_t* filename, std::string& text);
 Result read_local_text(const wchar_t* filename, std::string& text, uint32_t limit, bool (*verify)(void*));
+Result read_checked_text(const wchar_t* filename, std::string& text, uint32_t limit,
+                         const std::function<bool(void*)>& verify);
 Result consume_run(const std::wstring& directory, const std::string& run, const std::string& hash,
                    const std::array<uint8_t, 16>& instance);
 struct SteamFile { std::string name; int64_t size; };

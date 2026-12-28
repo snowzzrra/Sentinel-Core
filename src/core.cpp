@@ -32,18 +32,31 @@ sc_result record(sc_result result, const char* message) {
     }
     return result;
 }
-bool published() noexcept {
+bool published(sentinel::tcp::Discovery& status) noexcept {
     try {
         sentinel::tcp::Publication publication;
-        return sentinel::tcp::discover(publication);
-    } catch (...) { return false; }
+        return sentinel::tcp::discover(publication, status);
+    } catch (...) {
+        return status.fail("discovery", ERROR_UNHANDLED_EXCEPTION);
+    }
 }
 DWORD start_service() {
-    if (!published()) return ERROR_SUCCESS;
+    sentinel::tcp::Discovery client;
+    const bool available = published(client);
+    sentinel::startup_log::record(current, 0, &client);
+    sentinel::native::prepare(current);
+    sentinel::startup_log::record(current, 0, &client);
+    if (!available) {
+        sentinel::startup_log::close();
+        return ERROR_SUCCESS;
+    }
     sentinel::save::configure_prelaunch();
     sentinel::startup_log::record(current);
     auto& gate = sentinel::save::startup_gate;
-    if (!gate.pending()) return ERROR_SUCCESS;
+    if (!gate.pending()) {
+        sentinel::startup_log::close();
+        return ERROR_SUCCESS;
+    }
     // both workers need the snapshot lock, including during failed startup cleanup
     current.service_error = ERROR_SUCCESS;
     ReleaseSRWLockExclusive(&lock);
@@ -202,12 +215,7 @@ sc_result sc_initialize(uint32_t abi, uint64_t required) {
             if (!sentinel::process_time(GetCurrentProcess(), current.process_created)) error = GetLastError();
             else if (BCryptGenRandom(nullptr, current.instance.data(), static_cast<ULONG>(current.instance.size()),
                                     BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) error = ERROR_GEN_FAILURE;
-            if (error == ERROR_SUCCESS) {
-                sentinel::startup_log::record(current);
-                sentinel::native::prepare(current);
-                sentinel::startup_log::record(current);
-                error = start_service();
-            }
+            if (error == ERROR_SUCCESS) error = start_service();
             current.service_error = error;
             current.service = error == ERROR_SUCCESS ? sentinel::ServiceState::listening : sentinel::ServiceState::failed;
             result = record(error == ERROR_SUCCESS ? SC_OK : SC_INSPECTION_FAILURE,

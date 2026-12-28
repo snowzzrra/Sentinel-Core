@@ -16,7 +16,21 @@ struct Publication {
     Digest key{}, room{}, control{}, build{};
     ~Publication() { SecureZeroMemory(key.data(), key.size()); }
 };
+struct Discovery {
+    std::wstring base;
+    std::string control_hash;
+    bool prelaunch = false;
+    const char* check = nullptr;
+    DWORD error = ERROR_SUCCESS;
+
+    bool fail(const char* reason, DWORD code) {
+        check = reason;
+        error = code;
+        return false;
+    }
+};
 bool unhex(std::string_view, uint8_t*, size_t);
+bool discover(Publication&, Discovery&);
 bool discover(Publication&);
 DWORD WINAPI run(void*);
 }

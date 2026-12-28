@@ -58,17 +58,44 @@ static std::wstring local_path() {
 static TcpControl prepared;
 const TcpControl& tcp_control() { return prepared; }
 
-storage::Result prepare_tcp() {
+static storage::Result read_tcp(TcpControl& control) {
     const auto path = local_path();
     if (path.empty()) return refused(ERROR_BAD_PATHNAME);
     std::string text;
     auto result = storage::read_control_text(path.c_str(), text);
     if (!result.ok()) return result;
-    result = storage::digest(text, prepared.hash);
+    result = storage::digest(text, control.hash);
     if (!result.ok()) return result;
-    result = parse_run_control(text, prepared.descriptor, prepared.run);
+    result = parse_run_control(text, control.descriptor, control.run);
     if (!result.ok()) return result;
-    return storage::namespace_id(prepared.descriptor.identity, prepared.room);
+    return storage::namespace_id(control.descriptor.identity, control.room);
+}
+
+static std::wstring profile_base(const std::wstring& root) {
+    constexpr std::wstring_view suffix = L"\\Doom Eternal Archipelago\\data\\campaigns";
+    if (root.size() < suffix.size() + 3) return {};
+    const auto length = root.size() - suffix.size();
+    if (CompareStringOrdinal(root.c_str() + length, -1, suffix.data(), -1, TRUE) != CSTR_EQUAL) return {};
+    return root.substr(0, length);
+}
+
+std::wstring launcher_base(bool& present, std::string& hash) {
+    TcpControl preview;
+    present = true;
+    if (prepared.room.empty()) {
+        const auto result = read_tcp(preview);
+        if (!result.ok()) {
+            present = result.win32_error != ERROR_FILE_NOT_FOUND && result.win32_error != ERROR_PATH_NOT_FOUND;
+            return {};
+        }
+    }
+    const auto& control = prepared.room.empty() ? preview : prepared;
+    hash = control.hash;
+    return profile_base(control.descriptor.root);
+}
+
+storage::Result prepare_tcp() {
+    return read_tcp(prepared);
 }
 bool control_matches() {
     std::string text, hash;

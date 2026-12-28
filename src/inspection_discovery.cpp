@@ -1,4 +1,5 @@
 #include "inspection_tcp.h"
+#include "prelaunch.h"
 #include "save_storage.h"
 #include "win_io.h"
 #include <aclapi.h>
@@ -18,12 +19,16 @@ bool unhex(std::string_view text, uint8_t* out, size_t size) {
     return true;
 }
 namespace {
-std::wstring path() {
+std::wstring environment_base(DWORD& error) {
     std::wstring root(32768, L'\0');
     const auto n = GetEnvironmentVariableW(L"LOCALAPPDATA", root.data(), static_cast<DWORD>(root.size()));
-    if (n < 3 || n >= root.size() || root[1] != L':' || root[2] != L'\\') return {};
+    if (!n) { error = GetLastError(); return {}; }
+    if (n < 3 || n >= root.size() || root[1] != L':' || root[2] != L'\\') {
+        error = ERROR_BAD_PATHNAME;
+        return {};
+    }
     root.resize(n);
-    return root + L"\\SentinelCore\\DoomEternalAP\\client.json";
+    return root;
 }
 bool restricted(PACL acl, PSID user) {
     if (!acl || !IsValidAcl(acl)) return false;
@@ -39,18 +44,23 @@ bool restricted(PACL acl, PSID user) {
     }
     return true;
 }
-bool private_file(void* file) {
+bool private_file(void* file, Discovery& status) {
     Handle token;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return false;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value))
+        return status.fail("process_token", GetLastError());
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
     DWORD size = 0;
-    if (!GetTokenInformation(token.value, TokenUser, buffer, sizeof(buffer), &size)) return false;
+    if (!GetTokenInformation(token.value, TokenUser, buffer, sizeof(buffer), &size))
+        return status.fail("token_user", GetLastError());
     const auto user = reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid;
     PSID owner = nullptr;
     PACL acl = nullptr; PSECURITY_DESCRIPTOR sd = nullptr;
-    if (GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                        &owner, nullptr, &acl, nullptr, &sd) != ERROR_SUCCESS) return false;
-    const bool ok = owner && EqualSid(owner, user) && restricted(acl, user);
+    const auto error = GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                       &owner, nullptr, &acl, nullptr, &sd);
+    if (error != ERROR_SUCCESS) return status.fail("security_info", error);
+    bool ok = true;
+    if (!owner || !EqualSid(owner, user)) ok = status.fail("owner", ERROR_ACCESS_DENIED);
+    else if (!restricted(acl, user)) ok = status.fail("acl", ERROR_ACCESS_DENIED);
     LocalFree(sd);
     return ok;
 }
@@ -120,13 +130,55 @@ struct Text {
     std::string bytes;
     ~Text() { SecureZeroMemory(bytes.data(), bytes.size()); }
 };
-}
-bool discover(Publication& p) {
+bool read_publication(Publication& p, Discovery& status) {
     Text text;
-    const auto file = path();
-    if (file.empty() || !storage::read_local_text(file.c_str(), text.bytes, 4096, private_file).ok()) return false;
+    const auto file = status.base + L"\\SentinelCore\\DoomEternalAP\\client.json";
+    bool opened = false;
+    const auto result = storage::read_checked_text(file.c_str(), text.bytes, 4096, [&](void* handle) {
+        opened = true;
+        return private_file(handle, status);
+    });
+    if (status.check) return false;
+    if (!result.ok()) {
+        if (result.outcome == storage::Outcome::unsafe_path)
+            return status.fail("unsafe_path", result.win32_error);
+        return status.fail(opened ? "read" : "open", result.win32_error);
+    }
     p.directory = file.substr(0, file.find_last_of(L'\\'));
     const auto now = std::time(nullptr);
-    return Reader{text.bytes}.parse(p) && now >= 0 && p.expires > now;
+    if (!Reader{text.bytes}.parse(p)) return status.fail("format", ERROR_INVALID_DATA);
+    if (now < 0) return status.fail("clock", ERROR_GEN_FAILURE);
+    if (p.expires <= now) return status.fail("expired", ERROR_TIMEOUT);
+    return true;
+}
+bool missing(const Discovery& status) {
+    return status.check && std::string_view(status.check) == "open" &&
+        (status.error == ERROR_FILE_NOT_FOUND || status.error == ERROR_PATH_NOT_FOUND);
+}
+}
+bool discover(Publication& p, Discovery& status) {
+    status = {};
+    status.base = prelaunch::launcher_base(status.prelaunch, status.control_hash);
+    if (!status.base.empty()) {
+        if (read_publication(p, status)) return true;
+        if (!missing(status)) return false;
+    }
+    DWORD error = ERROR_SUCCESS;
+    auto fallback = environment_base(error);
+    if (fallback.empty()) {
+        if (status.base.empty()) status.fail("local_app_data", error);
+        return false;
+    }
+    if (fallback == status.base) return false;
+    status.base.swap(fallback);
+    status.check = nullptr;
+    status.error = ERROR_SUCCESS;
+    if (read_publication(p, status)) return true;
+    if (missing(status) && !fallback.empty()) status.base.swap(fallback);
+    return false;
+}
+bool discover(Publication& p) {
+    Discovery status;
+    return discover(p, status);
 }
 }
