@@ -399,7 +399,7 @@ static bool read_compatible_recipe_bodies(uintptr_t world, const RecipeLibraryEn
             if (!body || !tracking || std::string(body->origin.data(),body->origin.size())!=entry.origin ||
                 body->logical_units!=entry.logical_count || body->physical_units!=entry.physical_count ||
                 tracking->source!=entry.logical_mask) return false;
-            recipe.compatible_bodies.push_back(std::move(name));
+            recipe.compatible_bodies.emplace(std::move(name), values+static_cast<uintptr_t>(index)*0x80);
         }
     }
     return true;
@@ -413,7 +413,7 @@ static bool add_counter_body(NativeRecipe& recipe, uintptr_t primary, uintptr_t 
             original_tracking && original_tracking->physical == 0x20000000ull ? recipe.armored_alternatives :
             limits->kind == 2 ? recipe.microwave_alternatives : recipe.blood_punch_alternatives;
         if (!alternatives.emplace(primary, replacement).second) return false;
-        recipe.compatible_bodies.push_back(std::move(name));
+        recipe.compatible_bodies.emplace(std::move(name), replacement);
     }
     return true;
 }
@@ -567,8 +567,7 @@ static bool validate_checkpoint_children(const RecipeNativeCheckpoint& checkpoin
             std::string(tracking->origin.data(), tracking->origin.size()) != progress.request.origin ||
             std::none_of(recipe->second.bodies.begin(), recipe->second.bodies.end(), [&](uintptr_t body) {
                 std::string name; return native_text(body, name, 511) && name == child.body;
-            }) && std::find(recipe->second.compatible_bodies.begin(), recipe->second.compatible_bodies.end(),
-                            child.body) == recipe->second.compatible_bodies.end()) return invalid_recipe_checkpoint();
+            }) && !recipe->second.compatible_bodies.count(child.body)) return invalid_recipe_checkpoint();
         (void)role;
     }
     return true;
@@ -601,7 +600,7 @@ static bool validate_checkpoint_identities(const RecipeNativeCheckpoint& checkpo
         const auto& recipe = recipes.at(std::string(frozen->origin.data(), frozen->origin.size()));
         if (std::none_of(recipe.bodies.begin(), recipe.bodies.end(), [&](uintptr_t body) {
             std::string value; return native_text(body, value, 511) && value == identity.body;
-        }) && std::find(recipe.compatible_bodies.begin(),recipe.compatible_bodies.end(),identity.body)==recipe.compatible_bodies.end() &&
+        }) && !recipe.compatible_bodies.count(identity.body) &&
             (!recipe.tail || [&] { std::string value; return !native_text(recipe.tail, value, 511) || value != identity.body; }())) return invalid_recipe_checkpoint();
         uint64_t units = 0; uint32_t denominator = 0;
         if (!checkpoint_identity_credit(checkpoint, identity, recipe, loaded, *frozen, units, denominator)) return false;
@@ -814,8 +813,11 @@ static bool admit_recipe_creation(RecipeCreation& creation, uintptr_t manager, s
         creation.limits.population -= (std::min)(uint32_t{2}, creation.limits.population - 1);
         creation.limits.pressure = (std::min)(creation.limits.pressure, creation.limits.population);
     }
-    if (!generated_admission(creation.limits)) { trace_spawn_refusal(manager, origin, admission_diagnostic_reason); recipe_state.release(creation.key); return false; }
-    return true;
+    if (generated_admission(creation.limits)) { spawn_stalls.erase(manager); return true; }
+    trace_spawn_refusal(manager, origin, admission_diagnostic_reason);
+    if (stalled_spawn_allowed(manager, recipe.definition.family)) { trace_spawn_refusal(manager, origin, "encounter_stalled", "allowed"); return true; }
+    recipe_state.release(creation.key);
+    return false;
 }
 bool begin_recipe_creation(RecipeCreation& creation, uintptr_t manager, std::string_view origin, std::string_view label) {
     creation.selecting_manager = manager;
@@ -1375,7 +1377,7 @@ void queue_command_detour(uintptr_t manager, uintptr_t command) {
             remaining_wait_started.erase(command);
             trace_spawn_refusal(manager, "", "command_queued", "observed");
             prepare_queued_recipe(command);
-            if (kill_progress.find(command) != kill_progress.end()) initialize_kill(command, manager);
+            initialize_kill(command, manager);
         } __finally { admission.unlock(); }
     }();
 }

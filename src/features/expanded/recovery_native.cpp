@@ -29,6 +29,8 @@ namespace sentinel::expanded::detail {
 
 std::map<uintptr_t, std::string> recovery_rejections;
 
+std::map<uintptr_t, SpawnStall> spawn_stalls;
+
 RecoveryNotify recovery_notify = nullptr;
 
 RecoveryDeath recovery_death = nullptr;
@@ -376,7 +378,7 @@ static bool recovery_records_empty(uintptr_t world, uintptr_t records, int32_t c
     if (count < 0 || count > 1000000 || (count && !records)) return false;
     for (int32_t i = 0; i < count; ++i) {
         const auto actor = record_actor(records + static_cast<uintptr_t>(i) * 0x68);
-        if (actor && !combat::confirmed_dead(world, actor)) return false;
+        if (actor && !combat::confirmed_dead(world, actor) && counts_as_living(actor)) return false;
         if (!actor && *reinterpret_cast<const uint32_t*>(records + static_cast<uintptr_t>(i) * 0x68 + 8) != 0x1fffffe) return false;
     }
     return true;
@@ -414,6 +416,41 @@ static bool recovery_workers_closed(uintptr_t manager, uintptr_t command) {
 static bool recovery_manager_active(uintptr_t manager) {
     return *reinterpret_cast<const uint8_t*>(manager + 0xdb2) && *reinterpret_cast<const uint8_t*>(manager + 0xba0) &&
         !*reinterpret_cast<const uint8_t*>(manager + 0xdb3) && *reinterpret_cast<const int32_t*>(manager + 0xda0) >= 0;
+}
+
+static bool manager_without_enemies(uintptr_t manager) noexcept {
+    __try {
+        if (!recovery_manager_active(manager)) return false;
+        const auto world = *reinterpret_cast<const uintptr_t*>(world_global);
+        for (const auto offset : {0xc80, 0xcf0, 0xd08})
+            if (!recovery_records_empty(world, *reinterpret_cast<const uintptr_t*>(manager + offset),
+                    *reinterpret_cast<const int32_t*>(manager + offset + 8))) return false;
+        return native_admission(world + 0xafd98, 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static bool spawn_stall_eligible(uintptr_t manager, char family) {
+    const std::string_view reason(admission_diagnostic_reason);
+    if (reason != "scope_species_limit" && reason != "scope_population_limit") return false;
+    if (std::string_view("igtmaspb").find(family) == std::string_view::npos) return false;
+    if (pending_summon_checkpoint || restored_independent || independent_memberships_pending) return false;
+    char name[512];
+    const auto& map = recipe_state.map();
+    return !recovery::boss_map(map) && read_definition_name(manager, name) &&
+        !recovery::protected_manager(map, name) && manager_without_enemies(manager);
+}
+
+// an empty encounter whose next enemy stays refused can't end by itself, so one enemy goes over the limit.
+bool stalled_spawn_allowed(uintptr_t manager, char family) {
+    if (!spawn_stall_eligible(manager, family)) { spawn_stalls.erase(manager); return false; }
+    const auto now = GetTickCount64();
+    const SpawnStall started{actor_identifier(manager), native::observation_stamp(), now, now};
+    auto& stall = spawn_stalls.emplace(manager, started).first->second;
+    if (stall.identifier != started.identifier || stall.stamp != started.stamp || now - stall.last > 5000) stall = started;
+    stall.last = now;
+    if (now - stall.since < 15000) return false;
+    spawn_stalls.erase(manager);
+    return true;
 }
 
 static bool recovery_wait_identity(uintptr_t command, const RemainingWait& wait) {

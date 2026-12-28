@@ -88,6 +88,12 @@ RefreshEntity refresh_entity = nullptr, refresh_manager = nullptr;
 
 IgnoredActor ignored_actor = nullptr;
 
+bool counts_as_living(uintptr_t actor) {
+    const auto dead = reinterpret_cast<bool(*)(uintptr_t)>(
+        *reinterpret_cast<const uintptr_t*>(*reinterpret_cast<const uintptr_t*>(actor) + 0x108));
+    return !dead(actor) || ignored_actor(actor);
+}
+
 std::map<uintptr_t, std::vector<RemainingItem>> remaining_weights;
 
 KillConstruct original_kill_construct = nullptr;
@@ -530,9 +536,7 @@ static void read_living_weights(uintptr_t records, int32_t count, const std::vec
         const auto record = records + static_cast<uintptr_t>(i) * 0x68;
         const auto actor = record_actor(record);
         const auto weight = present[i].weight;
-        const auto dead = actor && reinterpret_cast<bool(*)(uintptr_t)>(
-            *reinterpret_cast<const uintptr_t*>(*reinterpret_cast<const uintptr_t*>(actor) + 0x108))(actor);
-        if (actor && (!dead || ignored_actor(actor))) living.push_back(weight.credit);
+        if (actor && counts_as_living(actor)) living.push_back(weight.credit);
     }
 }
 bool remaining_inputs(uintptr_t command, std::vector<RecipeCredit>& total, std::vector<RecipeCredit>& living,
@@ -754,7 +758,9 @@ uint64_t __fastcall remaining_detour(uintptr_t command) {
 
 void initialize_kill(uintptr_t command, uintptr_t manager) {
     std::lock_guard<std::recursive_mutex> lock(quantity_mutex);
-    auto& progress = kill_progress[command];
+    const auto found = kill_progress.find(command);
+    if (found == kill_progress.end()) return;
+    auto& progress = found->second;
     char owner[512];
     if (!read_definition_name(manager, owner) || !native_text(command + 0x58, progress.label, 1024)) return;
     progress.owner = owner; progress.mask = *reinterpret_cast<const uint64_t*>(command + 0x88);
@@ -1174,10 +1180,12 @@ void death_actions_detour_entry(uintptr_t action, uintptr_t context, uintptr_t s
 uintptr_t post_one_detour_entry(uintptr_t target, uintptr_t event, int32_t delay, uintptr_t argument) {
     const auto caller = _ReturnAddress();
     const auto lease = expanded_hooks.enter(37);
+    uintptr_t result{};
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_post_one)>(lease.original)(target, event, delay, argument);
-        return post_one_detour_impl(target, event, delay, argument, caller);
+        if (lease.committed) result = post_one_detour_impl(target, event, delay, argument, caller);
+        else result = reinterpret_cast<decltype(original_post_one)>(lease.original)(target, event, delay, argument);
     } __finally { expanded_hooks.leave(lease); }
+    return result;
 }
 
 }

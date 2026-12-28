@@ -72,6 +72,15 @@ static bool limits_markers(std::string_view name, size_t marker, std::string_vie
     return name.substr(marker, 2) == "_l" && name.substr(marker + 34, 2) == "_k" &&
         name.substr(marker + 37, speed.size()) == speed;
 }
+// a body drawn for this room needs a slot of its own, even when the room's limit is zero.
+static void reserve_own_slot(SpawnLimits& limits) noexcept {
+    const auto species = special_species_index(limits.physical);
+    if (!limits.strict || species >= limits.species_maximum.size()) return;
+    const auto reserve = [](std::uint32_t& cap) { if (!cap) cap = 1; };
+    reserve(limits.species_maximum[species]);
+    reserve(limits.maximum[3]);
+    if (limits.kind < 6 && limits.kind != 3) reserve(limits.maximum[limits.kind >= 4 ? 1 : limits.kind]);
+}
 std::optional<SpawnLimits> spawn_limits(std::string_view name) noexcept {
     constexpr std::string_view speed = "__ap_v070_s";
     constexpr std::size_t marker_size = 2 + 32 + 3 + speed.size() + 5;
@@ -89,6 +98,7 @@ std::optional<SpawnLimits> spawn_limits(std::string_view name) noexcept {
     const auto extension = name.find("_v", 8);
     if (result.strict && extension < marker && !result.physical) return {};
     if (result.kind >= 6 && !result.population) return {};
+    reserve_own_slot(result);
     return result;
 }
 static bool tracking_suffix(std::string_view value) noexcept {

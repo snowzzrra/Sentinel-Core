@@ -58,26 +58,32 @@ float __fastcall controller_detour(uintptr_t controller, uintptr_t frame, uintpt
 
 float __fastcall movement_detour_entry(uintptr_t ai) {
     const auto lease = expanded_hooks.enter(0);
+    float result{};
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_movement)>(lease.original)(ai);
-        return movement_detour(ai);
+        if (lease.committed) result = movement_detour(ai);
+        else result = reinterpret_cast<decltype(original_movement)>(lease.original)(ai);
     } __finally { expanded_hooks.leave(lease); }
+    return result;
 }
 
 float __fastcall haste_detour_entry(uintptr_t ai) {
     const auto lease = expanded_hooks.enter(1);
+    float result{};
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_haste)>(lease.original)(ai);
-        return haste_detour(ai);
+        if (lease.committed) result = haste_detour(ai);
+        else result = reinterpret_cast<decltype(original_haste)>(lease.original)(ai);
     } __finally { expanded_hooks.leave(lease); }
+    return result;
 }
 
 float __fastcall controller_detour_entry(uintptr_t controller, uintptr_t frame, uintptr_t output, float distance) {
     const auto lease = expanded_hooks.enter(2);
+    float result{};
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_controller)>(lease.original)(controller, frame, output, distance);
-        return controller_detour(controller, frame, output, distance);
+        if (lease.committed) result = controller_detour(controller, frame, output, distance);
+        else result = reinterpret_cast<decltype(original_controller)>(lease.original)(controller, frame, output, distance);
     } __finally { expanded_hooks.leave(lease); }
+    return result;
 }
 
 }

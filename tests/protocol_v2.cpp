@@ -36,6 +36,7 @@ struct SoftlockFixture {
     using Words = std::vector<uintptr_t>;
     Words world = Words(0x126680 / 8), manager = Words(0x1000 / 8), worker = Words(0x110 / 8), record = Words(0x68 / 8);
     std::array<uintptr_t, 4> locator{}, table{};
+    std::array<uintptr_t, 0x110 / 8> actor_table{};
     std::array<char, 96> type{};
     uintptr_t world_address = reinterpret_cast<uintptr_t>(world.data());
     uintptr_t manager_address = reinterpret_cast<uintptr_t>(manager.data());
@@ -47,6 +48,8 @@ struct SoftlockFixture {
         strcpy_s(type.data() + 16, type.size() - 16, ".?AVidEncounterEvent_WaitAIRemaining@@");
         recovery_image = reinterpret_cast<uintptr_t>(type.data());
         table[0] = reinterpret_cast<uintptr_t>(locator.data()); worker[0] = reinterpret_cast<uintptr_t>(&table[1]);
+        actor_table[0x108 / 8] = reinterpret_cast<uintptr_t>(+[](uintptr_t) { return false; });
+        manager[0] = reinterpret_cast<uintptr_t>(actor_table.data());
         at<uintptr_t>(worker, 0x40) = manager_address;
         at<uint64_t>(worker, 0x88) = 1;
         at<uintptr_t>(manager, 0xcc0) = reinterpret_cast<uintptr_t>(&command);

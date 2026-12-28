@@ -99,7 +99,7 @@ struct NativeRecipe {
     RecipeLibraryEntry definition;
     std::vector<uintptr_t> bodies;
     uintptr_t tail = 0;
-    std::vector<std::string> compatible_bodies;
+    std::map<std::string, uintptr_t> compatible_bodies;
     bool passthrough = false;
     std::map<uintptr_t, uintptr_t> blood_punch_alternatives;
     std::map<uintptr_t, uintptr_t> microwave_alternatives;
@@ -274,6 +274,12 @@ struct RemainingWait {
 bool recovery_remaining_complete(uintptr_t command);
 extern std::map<uintptr_t, RemainingWait> remaining_wait_started;
 extern std::map<uintptr_t, std::string> recovery_rejections;
+struct SpawnStall {
+    uint32_t identifier = 0;
+    uint64_t stamp = 0, since = 0, last = 0;
+};
+extern std::map<uintptr_t, SpawnStall> spawn_stalls;
+bool stalled_spawn_allowed(uintptr_t manager, char family);
 using AllocateWorker = uintptr_t(*)(size_t, uint32_t);
 using ConstructStagger = uintptr_t(*)(uintptr_t, int32_t, uint64_t, uint64_t, uintptr_t, uint64_t, const char*);
 using AssignManager = void(*)(uintptr_t, uintptr_t);
@@ -299,6 +305,7 @@ extern RemainingPredicate original_remaining;
 extern RemainingEvent original_remaining_added, original_remaining_dead;
 extern RefreshEntity refresh_entity, refresh_manager;
 extern IgnoredActor ignored_actor;
+bool counts_as_living(uintptr_t actor);
 struct RemainingWeight { RecipeCredit credit; bool recipe; };
 struct RemainingItem { uint32_t identifier; RemainingWeight weight; bool known = false; };
 extern std::map<uintptr_t, std::vector<RemainingItem>> remaining_weights;

@@ -393,6 +393,8 @@ void observe(uintptr_t world) {
     ObserveCost cost; cost.world=world;
     std::lock_guard<std::recursive_mutex> admission(admission_mutex);
     cost.wait=elapsed_us(cost.start);
+    // recipes read while the map was loading belong to the map being played.
+    if (recipe_stamp) recipe_stamp = native::observation_stamp();
     ++darklord_frame;
     darklord_sample(world, GetTickCount64());
     if (restored_independent && !load_native_recipes()) return;
@@ -444,6 +446,7 @@ void map_freed() {
     actor_diagnostics.clear(); actor_diagnostic_next = 0; registration_trace_count = 0;
     quantity_wait_traces.clear();
     remaining_wait_started.clear();
+    spawn_stalls.clear();
     recovery_rejections.clear();
     recipe_state = {}; recipe_stamp = 0; next_recipe_request = 0; native_string_table = 0; recipe_fault.store(false);
     AcquireSRWLockExclusive(&recipe_fault_lock);

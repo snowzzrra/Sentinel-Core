@@ -614,6 +614,15 @@ void invoke_checkpoint_actor(RecipeCreation* creation, const RecipeNativeCheckpo
     }
 }
 
+static uintptr_t saved_recipe_body(const NativeRecipe& recipe, const std::string& saved) {
+    for (const auto entry : recipe.bodies) {
+        std::string name;
+        if (native_text(entry, name, 511) && name == saved) return entry;
+    }
+    const auto substitute = recipe.compatible_bodies.find(saved);
+    return substitute == recipe.compatible_bodies.end() ? 0 : substitute->second;
+}
+
 bool restore_checkpoint_actor(uintptr_t world, const std::string& role, RecipeNativeCheckpoint::Child& saved, uintptr_t& actor) {
     const auto key = role.substr(0, role.rfind('/'));
     const auto& progress = recipe_state.requests().at(key);
@@ -629,10 +638,8 @@ bool restore_checkpoint_actor(uintptr_t world, const std::string& role, RecipeNa
         return true;
     }
     const auto& recipe = native_recipes.at(progress.request.origin);
-    const auto body = std::find_if(recipe.bodies.begin(), recipe.bodies.end(), [&](uintptr_t entry) {
-        std::string name; return native_text(entry, name, 511) && name == saved.body;
-    });
-    if (body == recipe.bodies.end()) return false;
+    const auto body = saved_recipe_body(recipe, saved.body);
+    if (!body) return false;
     auto limits = spawn_limits(saved.body);
     if (!limits) return false;
     if (!saved.parent.empty()) inherit_population(*limits, find_entity(world, saved.parent.c_str()));
@@ -641,7 +648,7 @@ bool restore_checkpoint_actor(uintptr_t world, const std::string& role, RecipeNa
     }
     RecipeCreation creation;
     creation.restoring = true; creation.recipe = &recipe; creation.key = key; creation.emission = {role, frozen.ordinal};
-    creation.body = *body; creation.limits = *limits; creation.reserved = true;
+    creation.body = body; creation.limits = *limits; creation.reserved = true;
     reserve_admission(*limits); creation.previous = recipe_creation; recipe_creation = &creation;
     invoke_checkpoint_actor(&creation, &saved); actor = creation.actor;
     if (recipe_fault.load()) return false;
@@ -994,8 +1001,8 @@ uintptr_t possessed_detour(uintptr_t manager, uintptr_t output, uint64_t type, u
     const auto marked_host = recipe_origin(host, host_origin), marked_spirit = recipe_origin(spirit, spirit_origin);
     if (stopped.load(std::memory_order_acquire) || (!marked_host && !marked_spirit))
         return original_possessed(manager, output, type, host, label, spirit, hosts, filter, flag);
-    if (!marked_host || !marked_spirit) { set_recipe_fault(__func__, __LINE__, "possessed_pair_incomplete", nullptr, 0, manager); retry_immediate(manager); return output; }
     std::unique_lock<std::recursive_mutex> admission(admission_mutex);
+    if (!marked_host || !marked_spirit) { set_recipe_fault(__func__, __LINE__, "possessed_pair_incomplete", nullptr, 0, manager); retry_immediate(manager); return output; }
     return invoke_possessed_recipe(manager, output, type, host, label, spirit, &host_origin, &spirit_origin, admission);
 }
 
@@ -1107,8 +1114,8 @@ void summon_cleanup_detour_entry(uintptr_t component) {
 void role_text_detour_entry(uintptr_t destination, const char* text) {
     const auto lease = expanded_hooks.enter(38);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(assign_native_text)>(lease.original)(destination, text);
-        return role_text_detour(destination, text);
+        if (lease.committed) role_text_detour(destination, text);
+        else reinterpret_cast<decltype(assign_native_text)>(lease.original)(destination, text);
     } __finally { expanded_hooks.leave(lease); }
 }
 

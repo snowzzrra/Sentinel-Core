@@ -481,6 +481,11 @@ static bool population_admission(const SpawnLimits& limits, const std::array<uin
     return admission_observed(false, "scope_population_limit");
 }
 
+static bool occupies_slot(uintptr_t world, uintptr_t actor, uint64_t scope) {
+    return !combat::confirmed_dead(world, actor) && counts_as_living(actor) &&
+        (!scope || population_member(world, actor, scope));
+}
+
 bool special_admission(const SpawnLimits& limits) {
     __try {
         const auto world = *reinterpret_cast<uintptr_t*>(world_global);
@@ -491,8 +496,7 @@ bool special_admission(const SpawnLimits& limits) {
         std::array<uint32_t, 9> species{};
         for (int32_t index = 0; index < count; ++index) {
             const auto actor = resolve_actor(references + index * 24);
-            if (!actor || combat::confirmed_dead(world, actor)) continue;
-            if (limits.scope && !population_member(world, actor, limits.scope)) continue;
+            if (!actor || !occupies_slot(world, actor, limits.scope)) continue;
             unsigned physical = 9;
             const auto kind = special_kind(actor, limits.strict ? &physical : nullptr);
             if (kind < active.size()) ++active[kind];
@@ -1502,8 +1506,8 @@ uint64_t __fastcall group_detour_entry(uintptr_t manager, uint64_t* record, uint
 void __fastcall register_spawn_detour_entry(uintptr_t manager, uint64_t* record) {
     const auto lease = expanded_hooks.enter(6);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_register_spawn)>(lease.original)(manager, record);
-        return register_spawn_detour(manager, record);
+        if (lease.committed) register_spawn_detour(manager, record);
+        else reinterpret_cast<decltype(original_register_spawn)>(lease.original)(manager, record);
     } __finally { expanded_hooks.leave(lease); }
 }
 
