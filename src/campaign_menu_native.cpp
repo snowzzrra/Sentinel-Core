@@ -1865,8 +1865,8 @@ void sprite_visibility_detour_entry(uintptr_t sprite,uint32_t visible,uint32_t f
 void meter_update_detour_entry(uintptr_t meter) {
     const auto lease = menu_hooks.enter(10);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_meter_update)>(lease.original)(meter);
-        return meter_update_detour(meter);
+        if (lease.committed) meter_update_detour(meter);
+        else reinterpret_cast<decltype(original_meter_update)>(lease.original)(meter);
     } __finally { menu_hooks.leave(lease); }
 }
 void userinfo_point_entry(uintptr_t widget,int kind,uintptr_t material,int count,int width,int delta) {
@@ -1928,8 +1928,8 @@ void boss_update_entry(uintptr_t screen,uintptr_t event) {
 void hud_challenge_update_entry(uintptr_t widget) {
     const auto lease = menu_hooks.enter(19);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_hud_challenge_update)>(lease.original)(widget);
-        return hud_challenge_update(widget);
+        if (lease.committed) hud_challenge_update(widget);
+        else reinterpret_cast<decltype(original_hud_challenge_update)>(lease.original)(widget);
     } __finally { menu_hooks.leave(lease); }
 }
 void eol_challenge_update_entry(uintptr_t widget) {
@@ -1949,8 +1949,8 @@ void category_counts_entry(uintptr_t category) {
 void hud_score_update_entry(uintptr_t score) {
     const auto lease = menu_hooks.enter(23);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_hud_score_update)>(lease.original)(score);
-        return hud_score_update(score);
+        if (lease.committed) hud_score_update(score);
+        else reinterpret_cast<decltype(original_hud_score_update)>(lease.original)(score);
     } __finally { menu_hooks.leave(lease); }
 }
 void challenges_show_entry(uintptr_t screen) {

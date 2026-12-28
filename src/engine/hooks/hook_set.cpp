@@ -189,8 +189,8 @@ Lease HookSet::enter(size_t index) {
 void HookSet::leave(Lease lease) {
     if (!lease.counted) return;
     AcquireSRWLockExclusive(&lock_);
-    --sites_[lease.site].entries;
-    WakeAllConditionVariable(&changed_); ReleaseSRWLockExclusive(&lock_);
+    if (!--sites_[lease.site].entries && state_ == State::stopping) WakeAllConditionVariable(&changed_);
+    ReleaseSRWLockExclusive(&lock_);
 }
 Snapshot HookSet::inspect() const {
     AcquireSRWLockShared(&lock_);

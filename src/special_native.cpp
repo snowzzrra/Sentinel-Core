@@ -2816,16 +2816,18 @@ bool crucible_resolver_detour_entry(uintptr_t p) {
 bool input_down_detour_entry(uintptr_t input, uint64_t button) {
     const auto caller = _ReturnAddress();
     const auto lease = selection_hooks.enter(1);
+    bool result{};
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_input_down)>(lease.original)(input, button);
-        return input_down_detour(input, button, caller);
+        if (lease.committed) result = input_down_detour(input, button, caller);
+        else result = reinterpret_cast<decltype(original_input_down)>(lease.original)(input, button);
     } __finally { selection_hooks.leave(lease); }
+    return result;
 }
 void input_job_detour_entry(uintptr_t context) {
     const auto lease = selection_hooks.enter(2);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_input_job)>(lease.original)(context);
-        return input_job_detour(context);
+        if (lease.committed) input_job_detour(context);
+        else reinterpret_cast<decltype(original_input_job)>(lease.original)(context);
     } __finally { selection_hooks.leave(lease); }
 }
 void hammer_attack_detour_entry(uintptr_t p) {
@@ -2855,10 +2857,12 @@ bool crucible_activate_detour_entry(uintptr_t p) {
 bool input_pressed_detour_entry(uintptr_t input, uint64_t mask) {
     const auto caller = _ReturnAddress();
     const auto lease = selection_hooks.enter(6);
+    bool result{};
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_input_pressed)>(lease.original)(input, mask);
-        return input_pressed_detour(input, mask, caller);
+        if (lease.committed) result = input_pressed_detour(input, mask, caller);
+        else result = reinterpret_cast<decltype(original_input_pressed)>(lease.original)(input, mask);
     } __finally { selection_hooks.leave(lease); }
+    return result;
 }
 uint64_t loot_spawn_amount_detour_entry(uintptr_t loot, uintptr_t declaration, uintptr_t player, uintptr_t target, float* amount, float* scale,
                                   uint32_t arg7, uint32_t trigger, uint32_t mode) {
@@ -2894,15 +2898,15 @@ uint64_t weapon_info_label_detour_entry(uintptr_t parent, const char* label, boo
 void weapon_hud_update_detour_entry(uintptr_t element, uintptr_t time) {
     const auto lease = hud_hooks.enter(1);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_weapon_hud_update)>(lease.original)(element, time);
-        return weapon_hud_update_detour(element, time);
+        if (lease.committed) weapon_hud_update_detour(element, time);
+        else reinterpret_cast<decltype(original_weapon_hud_update)>(lease.original)(element, time);
     } __finally { hud_hooks.leave(lease); }
 }
 void chainsaw_tick_detour_entry(uintptr_t p) {
     const auto lease = chainsaw_hooks.enter(0);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_chainsaw_tick)>(lease.original)(p);
-        return chainsaw_tick_detour(p);
+        if (lease.committed) chainsaw_tick_detour(p);
+        else reinterpret_cast<decltype(original_chainsaw_tick)>(lease.original)(p);
     } __finally { chainsaw_hooks.leave(lease); }
 }
 uint64_t weapon_info_label_original(uintptr_t parent, const char* label, bool warn) {

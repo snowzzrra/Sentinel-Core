@@ -1007,8 +1007,8 @@ void frame_detour_entry(uintptr_t self) {
     const auto caller = _ReturnAddress();
     const auto lease = lifecycle_hooks.enter(0);
     __try {
-        if (!lease.committed) return reinterpret_cast<decltype(original_frame)>(lease.original)(self);
-        return frame_detour(self, caller);
+        if (lease.committed) frame_detour(self, caller);
+        else reinterpret_cast<decltype(original_frame)>(lease.original)(self);
     } __finally { lifecycle_hooks.leave(lease); }
 }
 
