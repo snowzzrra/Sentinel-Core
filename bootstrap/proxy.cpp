@@ -15,7 +15,11 @@ DWORD WINAPI start_core(void*) {
     const DWORD length = GetModuleFileNameW(nullptr, executable, 32768);
     if (!length || length == 32768) { startup_error = ERROR_BAD_PATHNAME; return SC_BOOTSTRAP_FAILURE; }
     std::wstring marker(executable, length);
-    marker.resize(marker.find_last_of(L"\\/") + 1);
+    const auto name = marker.find_last_of(L"\\/") + 1;
+    if (CompareStringOrdinal(marker.c_str() + name, -1, L"DOOMEternalx64vk.exe", -1, TRUE) != CSTR_EQUAL) {
+        startup_error = ERROR_NOT_SUPPORTED; return SC_BOOTSTRAP_FAILURE;
+    }
+    marker.resize(name);
     marker += L"sentinel-core-update.txt";
     if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) {
         startup_error = ERROR_BUSY; return SC_BOOTSTRAP_FAILURE;
