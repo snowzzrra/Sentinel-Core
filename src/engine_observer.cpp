@@ -102,6 +102,34 @@ uint32_t disk_hash(const wchar_t* path, char (&out)[65], HANDLE stop, uint64_t d
         OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     return file_hash(file, out, stop, deadline);
 }
+
+bool mapped_host_file(HANDLE file, uintptr_t base) {
+    // the executable's path can point to a replacement after the process starts
+    using SameFile = LONG (NTAPI*)(void*, void*);
+    const auto same = reinterpret_cast<SameFile>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtAreMappedFilesTheSame"));
+    if (!same) return false;
+    Handle mapping(CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr));
+    if (!mapping) return false;
+    void* view = MapViewOfFile(mapping.value, FILE_MAP_READ, 0, 0, 1);
+    if (!view) return false;
+    const auto status = same(reinterpret_cast<void*>(base), view);
+    UnmapViewOfFile(view);
+    return status == 0;
+}
+
+void verify_steam_image(Binding& binding, const wchar_t* path, HANDLE stop) {
+    Handle file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    auto& s = binding.metadata;
+    if (!file || !mapped_host_file(file.value, binding.image.base)) {
+        s.disk_hash_reason = SC_REASON_READ_FAILED;
+        return;
+    }
+    s.disk_hash_reason = file_hash(file, s.disk_sha256, stop, GetTickCount64() + 3000);
+    binding.image.verified_steam_image = s.disk_hash_reason == SC_REASON_NONE &&
+        std::strcmp(s.disk_sha256, builds::steam_20260818().hash) == 0;
+}
 }
 
 void* map_verified_host(HANDLE stop, uint64_t deadline) {
@@ -338,6 +366,7 @@ Binding bind(Memory& memory, Image image, const char* hash, uint32_t hash_reason
     const auto& descriptor = builds::steam_20260818();
     Binding b{};
     b.image = std::move(image);
+    b.image.verified_steam_image = false;
     auto& s = b.metadata;
     s = unavailable(SC_REASON_NOT_SAMPLED);
     s.pe_reason = SC_REASON_NONE;
@@ -380,10 +409,13 @@ Binding bind_host(Memory& memory, HANDLE stop) {
     const auto pe = read_image(memory, base, image);
     if (pe.reason) { b.metadata = unavailable(pe.reason); return b; }
     auto direct = bind(memory, image, "", SC_REASON_NOT_SAMPLED, stop, GetTickCount64() + 1000, true);
-    if (direct.metadata.profile == SC_PROFILE_STEAM_20260818 && direct.root) return direct;
     wchar_t path[32768]{};
     char hash[65]{};
     const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (direct.metadata.profile == SC_PROFILE_STEAM_20260818 && direct.root) {
+        if (length && length < std::size(path)) verify_steam_image(direct, path, stop);
+        return direct;
+    }
     const auto deadline = GetTickCount64() + 15000;
     const auto reason = length && length < std::size(path) ? disk_hash(path, hash, stop, deadline) : SC_REASON_READ_FAILED;
     // separate finite scan budget so unavailable disk evidence doesn't skip unknown-build validation

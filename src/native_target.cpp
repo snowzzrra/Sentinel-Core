@@ -105,6 +105,8 @@ static uint32_t read_signature_chunk(engine::Memory& memory, uintptr_t address, 
 uint32_t unique_signature(engine::Memory& memory, const engine::Image& image,
                           const std::array<uint8_t, 32>& signature, HANDLE stop, uint64_t deadline,
                           ValidationDetail* detail) {
+    if (scan_budget_expired(stop, deadline)) return SC_NATIVE_BUDGET;
+    if (image.verified_steam_image) return SC_NATIVE_NONE;
     std::array<uint8_t, 65536> chunk{};
     unsigned matches = 0;
     for (const auto& section : image.sections) {

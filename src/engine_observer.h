@@ -21,6 +21,7 @@ struct Image {
     uintptr_t base = 0;
     uint32_t size = 0, timestamp = 0, entry = 0, machine = 0;
     std::vector<Section> sections;
+    bool verified_steam_image = false;
     bool contains(uint32_t rva, size_t width, uint32_t required, uint32_t forbidden) const;
 };
 bool add(uintptr_t address, size_t offset, size_t width, uintptr_t& result);
