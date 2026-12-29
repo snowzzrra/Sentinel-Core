@@ -795,7 +795,7 @@ struct CheckpointRestore {
         const auto& source = source_archive->metadata();
         storage::TransportMetadata check = source;
         Payloads checked;
-        if (!owned() || !capture(t, directory, check, checked, result) || !equal(expected, check))
+        if (!owned() || !capture(t, directory, check, checked, result, true) || !equal(expected, check))
             return refuse("recovery_target_verification_failed");
         if (!selection_unchanged()) return refuse("recovery_selection_changed");
         if (!t.write(t.remote, selection_key.c_str(), selection.data(), static_cast<int32_t>(selection.size())))
