@@ -433,7 +433,7 @@ static bool spawn_stall_eligible(uintptr_t manager, char family) {
     const std::string_view reason(admission_diagnostic_reason);
     if (reason != "scope_species_limit" && reason != "scope_population_limit") return false;
     if (std::string_view("igtmaspb").find(family) == std::string_view::npos) return false;
-    if (pending_summon_checkpoint || restored_independent || independent_memberships_pending) return false;
+    if (pending_summon_checkpoint || restored_independent) return false;
     char name[512];
     const auto& map = recipe_state.map();
     return !recovery::boss_map(map) && read_definition_name(manager, name) &&

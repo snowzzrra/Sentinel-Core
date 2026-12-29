@@ -668,7 +668,8 @@ bool load_native_recipes() {
     session_recipe_plan = parsed.plan;
     checkpoint_recipe_plan.clear();
     recipe_library = std::move(parsed); native_recipes = std::move(recipes);
-    independent_memberships_pending = true;
+    independent_memberships_pending = std::any_of(recipe_library.recipes.begin(), recipe_library.recipes.end(),
+        [](const auto& entry) { return entry.family == 'd'; });
     return true;
 }
 
