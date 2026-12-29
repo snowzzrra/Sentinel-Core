@@ -103,7 +103,7 @@ static bool validate_recipe_targets(const engine::Binding& binding, HANDLE stop_
     return true;
 }
 bool install(const engine::Binding& binding, HANDLE stop_event) {
-    if (!save::session().campaign_run.enabled()) return true;
+    if (!save::session().campaign_requested()) return true;
     if (binding.metadata.profile != SC_PROFILE_STEAM_20260818) return false;
     death_target_returns = {binding.image.base + 0xa1364a, binding.image.base + 0xa136f8, binding.image.base + 0xa137b4};
     const auto movement = builds::resolve(binding.image.base, builds::steam_20260818().expanded[0]);
