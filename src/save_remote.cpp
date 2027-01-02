@@ -174,10 +174,9 @@ bool compare_sizes(const Sizes& expected, const Sizes& actual, RemoteFailure& fa
 struct Sample {
     std::string bytes;
     Sizes disk;
-    bool present = false;
 
     bool matches(const Sample& other, RemoteFailure& failure) const {
-        if (present != other.present || bytes != other.bytes)
+        if (bytes != other.bytes)
             return failure.fail("remote_changed_during_read", cache);
         if (compare_sizes(disk, other.disk, failure)) return true;
         failure.predicate = "remote_changed_during_read";
@@ -186,9 +185,11 @@ struct Sample {
 };
 bool sample(const RecoveryTransport& t, const std::string& prefix, uint64_t deadline, bool live,
             Sample& out, std::vector<RemoteEntry>& files, RemoteFailure& failure) {
-    const auto r = storage::read_steam_cache(t.app_directory, out.bytes);
-    out.present = r.ok();
-    if (!r.ok() && !(live && missing(r))) return failure.io(r, cache);
+    // steam's cache can be locked right after the game saves
+    if (!live) {
+        const auto r = storage::read_steam_cache(t.app_directory, out.bytes);
+        if (!r.ok()) return failure.io(r, cache);
+    }
     if (!enumerate(t, prefix, deadline, files, failure)) return false;
     if (!directory_sizes(t.app_directory, prefix, deadline, out.disk, failure)) return false;
     Sizes sdk;
@@ -197,12 +198,12 @@ bool sample(const RecoveryTransport& t, const std::string& prefix, uint64_t dead
     }
     return compare_sizes(sdk, out.disk, failure);
 }
-bool validate_cache(const Sample& current, const std::string& prefix, bool live, RemoteFailure& failure) {
-    if (!current.present) return true;
+bool validate_cache(const Sample& current, const std::string& prefix, RemoteFailure& failure) {
     Vdf parsed{current.bytes, prefix, failure, {}};
-    if (!parsed.parse()) return false;
-    // steam may publish cache sizes after the sdk has confirmed a write
-    return live || compare_sizes(parsed.sizes, current.disk, failure, true);
+    return parsed.parse() && compare_sizes(parsed.sizes, current.disk, failure, true);
+}
+bool busy(const RemoteFailure& failure) {
+    return failure.win32_error == ERROR_SHARING_VIOLATION || failure.win32_error == ERROR_LOCK_VIOLATION;
 }
 }
 
@@ -229,6 +230,7 @@ bool read_remote_inventory(const RecoveryTransport& t, const std::string& prefix
     }
     Sample previous;
     bool ready = false;
+    const auto busy_until = std::min(deadline, GetTickCount64() + 5000);
     for (unsigned attempt = 0; attempt < 5; ++attempt) {
         if (attempt > 1) Sleep(10);
         if (GetTickCount64() > deadline) return failure.fail("remote_scan_deadline", cache);
@@ -236,10 +238,14 @@ bool read_remote_inventory(const RecoveryTransport& t, const std::string& prefix
         Sample current;
         if (!sample(t, prefix, deadline, live, current, files, failure)) {
             ready = false;
+            if (busy(failure) && GetTickCount64() < busy_until) {
+                Sleep(25);
+                attempt = 0;
+            }
             continue;
         }
         if (!ready) failure.fail("remote_changed_during_read", cache);
-        else if (previous.matches(current, failure) && validate_cache(current, prefix, live, failure))
+        else if (previous.matches(current, failure) && (live || validate_cache(current, prefix, failure)))
             return true;
         previous = std::move(current);
         ready = true;
